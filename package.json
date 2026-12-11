@@ -1,0 +1,32 @@
+{
+  "name": "aiaia-turn-rpg",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "mocha --fail-zero --timeout 15000 \"test/*.js\"",
+    "test-api": "mocha --fail-zero --timeout 15000 test/api.js",
+    "test-unit": "mocha --fail-zero --timeout 15000 test/unit.js",
+    "test-core": "npm run test-api -- -f \"핵심 API\"",
+    "test-core:battle": "npm run test-api -- -f \"핵심 API 전투 행동 제출\"",
+    "test-core:room": "npm run test-api -- -f \"핵심 API 방 선택\"",
+    "test-core:reward": "npm run test-api -- -f \"핵심 API 보상 선택\"",
+    "db:init": "node src/models/setup/init-db.js",
+    "db:migrate": "node src/models/setup/migrate-db.js",
+    "db:seed": "node src/models/setup/seed-db.js"
+  },
+  "dependencies": {
+    "dotenv": "16.6.1",
+    "express": "4.22.3",
+    "express-rate-limit": "7.5.1",
+    "jsonwebtoken": "9.0.3",
+    "mysql2": "3.24.6",
+    "sequelize": "6.37.8"
+  },
+  "devDependencies": {
+    "chai": "4.5.0",
+    "mocha": "11.8.0",
+    "supertest": "7.3.2"
+  },
+  "main": "app.js"
+}

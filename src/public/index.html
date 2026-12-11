@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ko">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AIAIA · 턴제 탐험</title>
+    <link rel="stylesheet" href="/style.css">
+    <script src="/game.js" defer></script>
+</head>
+<body>
+    <!-- 로그인 계정과 세션 종료 버튼을 표시합니다. -->
+    <header class="topbar">
+        <a href="/" class="identity">AIAIA</a>
+        <span id="identity" class="muted"></span>
+        <button id="logout" class="secondary" hidden>로그아웃</button>
+    </header>
+    <main>
+        <p id="notice" class="notice" role="status" hidden></p>
+
+        <!-- 첫 카카오 로그인에서 게임 계정이 자동으로 만들어집니다. -->
+        <section id="auth" class="entry">
+            <div class="intro">
+                <p class="eyebrow">1–2인 턴제 RPG</p>
+                <h1>턴제 탐험</h1>
+                <p class="muted">방을 열고, 행동을 고르고, 다음 층으로.</p>
+            </div>
+
+            <form class="panel" action="/api/auth/kakao" method="get">
+                <button type="submit">카카오로 로그인</button>
+            </form>
+        </section>
+
+        <!-- 로그인 후 탐험 상태와 전투기록을 같은 영역에 그립니다. -->
+        <section id="game" hidden>
+            <nav aria-label="게임 메뉴">
+                <button id="nav-play" class="secondary">탐험</button>
+                <button id="nav-records" class="secondary">전투기록</button>
+            </nav>
+            <div id="view"></div>
+        </section>
+    </main>
+</body>
+</html>

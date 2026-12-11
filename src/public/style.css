@@ -1,0 +1,52 @@
+/* 공통색과 글꼴은 탐험 화면 전역에서 공유합니다. */
+:root {
+    color-scheme: dark;
+    --background: #161618;
+    --surface: #212126;
+    --text: #f8f2e5;
+    --muted: #bcb7ae;
+    --line: #44414a;
+    --accent: #edcc8c;
+    --danger: #f9a7a7;
+    font-family: system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--text); background: var(--background); }
+[hidden] { display: none !important; }
+.topbar {
+    display: flex; align-items: center; gap: 16px; min-height: 72px; padding: 16px max(20px, calc((100% - 68rem) / 2));
+    border-bottom: 1px solid var(--line);
+}
+.identity { margin-right: auto; color: var(--accent); font-weight: 850; letter-spacing: .15em; text-decoration: none; }
+main { max-width: 68rem; margin: auto; padding: 32px 20px 64px; }
+.intro { margin-bottom: 28px; }
+.eyebrow { color: var(--accent); font-weight: 700; margin: 0 0 6px; }
+h1, h2, h3 { margin: 0 0 12px; line-height: 1.25; }
+h1 { font-size: clamp(2rem, 6vw, 3.5rem); }
+p { line-height: 1.55; }
+.muted { color: var(--muted); }
+/* 화면 폭에 따라 가입 양식과 참가자 카드를 한 열로 배치합니다. */
+.cards { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); }
+.panel, article { padding: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.panel { margin-bottom: 16px; }
+form, label { display: grid; gap: 7px; }
+form { align-content: start; gap: 12px; }
+nav, .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
+input, button { font: inherit; border-radius: 6px; min-height: 44px; }
+input { padding: 8px 10px; color: var(--text); background: var(--background); border: 1px solid var(--line); }
+button {
+    padding: 8px 15px; border: 1px solid transparent; color: #1d1810;
+    background: var(--accent); font-weight: 700; cursor: pointer;
+}
+button.secondary { background: transparent; border-color: var(--line); color: var(--text); }
+button:disabled { opacity: .51; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.notice { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--surface); }
+.notice.error { border-color: var(--danger); color: var(--danger); }
+/* 전투 체력, 행동 기록, 보상 선택에 쓰는 요소입니다. */
+progress { display: block; width: 100%; height: 10px; accent-color: var(--accent); margin: 5px 0 12px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
+ul { padding-left: 22px; }
+.events { color: var(--muted); }
+.choice { display: inline-flex; gap: 8px; align-items: center; margin: 0 14px 8px 0; }
+.choice input { min-height: 0; }

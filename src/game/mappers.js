@@ -1,0 +1,132 @@
+const { GameSession } = require('./game-session');
+const { Player } = require('./player');
+const { Battle, Round } = require('./battle');
+const RewardOffer = require('./reward-offer');
+
+// SQL 컬럼명과 숫자 ID의 문자열 변환은 이 모듈에서 처리합니다.
+const activityFields = {
+    playerCount: 'player_count',
+    status: 'status',
+    floor: 'floor',
+    scoreUnits: 'score_units',
+    clearedFloors: 'cleared_floors',
+    currentBattleId: 'current_battle_id',
+    selectedRoomId: 'selected_room_id',
+    recordId: 'record_id',
+    version: 'version',
+    startedAt: 'started_at',
+    endedAt: 'ended_at',
+    endReason: 'end_reason',
+    purgedAt: 'purged_at'
+};
+const statsFields = {
+    hp: 'hp',
+    maxHp: 'max_hp',
+    attack: 'attack',
+    defense: 'defense',
+    heal: 'heal',
+    counterChance: 'counter_chance'
+};
+const fromRow = (row, fields) =>
+    Object.fromEntries(Object.entries(fields).map(([property, column]) => [property, row[column]]));
+const toRow = (data, fields) =>
+    Object.fromEntries(
+        Object.keys(fields)
+            .filter(key => Object.hasOwn(data, key))
+            .map(key => [fields[key], data[key]])
+    );
+const nullableId = id => (id == null ? null : String(id));
+
+function sessionFrom(row, players = []) {
+    const values = fromRow(row, activityFields);
+    for (const key of ['currentBattleId', 'selectedRoomId', 'recordId'])
+        values[key] = nullableId(values[key]);
+
+    return new GameSession(
+        { ...values, id: String(row.id), hostId: String(row.host_id), name: row.name },
+        players.map(
+            player =>
+                new Player({
+                    userId: String(player.user_id),
+                    joinOrder: player.join_order,
+                    lastSeenAt: player.last_seen_at,
+                    stats: player.hp == null ? null : fromRow(player, statsFields)
+                })
+        )
+    );
+}
+
+const battleFrom = row =>
+    row
+        ? new Battle({
+              id: String(row.id),
+              activityId: String(row.activity_id),
+              roomId: nullableId(row.room_id),
+              floor: row.floor,
+              multiplierUnits: row.multiplier_units,
+              status: row.status,
+              roundNumber: row.round_number,
+              monster: row.monster_state,
+              players: row.player_state,
+              endedAt: row.ended_at
+          })
+        : null;
+
+const roundFrom = row =>
+    row
+        ? new Round({
+              number: row.round_number,
+              expectedUsers: row.expected_users,
+              actions: row.actions,
+              result: row.result,
+              resolvedAt: row.resolved_at
+          })
+        : null;
+
+const rewardFrom = row =>
+    row
+        ? new RewardOffer({
+              floor: row.floor,
+              pickCount: row.pick_count,
+              options: row.options,
+              selections: row.selections,
+              completedAt: row.completed_at
+          })
+        : null;
+
+const roomFrom = row =>
+    row
+        ? Object.freeze({
+              roomId: String(row.id),
+              index: row.room_index,
+              floor: row.floor,
+              monsterId: row.monster_id,
+              multiplierUnits: row.multiplier_units
+          })
+        : null;
+
+const monsterFrom = row =>
+    row
+        ? {
+              id: row.id,
+              name: row.name,
+              maxHp: row.max_hp,
+              attack: row.attack,
+              defense: row.defense,
+              heal: row.heal,
+              counterChance: row.counter_chance
+          }
+        : null;
+const activityTo = data => toRow(data, activityFields);
+const statsTo = data => toRow(data, statsFields);
+
+module.exports = {
+    sessionFrom,
+    battleFrom,
+    roundFrom,
+    rewardFrom,
+    roomFrom,
+    monsterFrom,
+    activityTo,
+    statsTo
+};
