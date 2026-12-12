@@ -96,6 +96,7 @@ function button(text, onClick, secondary = false) {
 
 function clearView() {
     lastSignature = '';
+    view.className = '';
     view.innerHTML = '';
 }
 
@@ -242,9 +243,9 @@ function fighterView(fighter, events, actions) {
     const id = enemy ? 'monster' : String(fighter.userId);
     const title = enemy ? fighter.name : fighter.nickname || id;
     const panel = node('div', null, enemy ? 'enemy' : 'player');
-    if (enemy) {
+    if (!enemy) {
         const portrait = node('img');
-        portrait.src = '/assets/' + fighter.monsterId + '.svg';
+        portrait.src = '/assets/hero.png';
         portrait.alt = '';
         panel.appendChild(portrait);
     }
@@ -264,18 +265,57 @@ function fighterView(fighter, events, actions) {
     previousHp[id] = fighter.hp;
     append(panel, [bar, node('small', '공격 ' + fighter.attack + ' · 방어 ' + fighter.defense +
         ' · 회복 ' + fighter.heal + ' · 반격 ' + fighter.counterChance + '%')]);
-    if (actions[id] === 'ATTACK') panel.classList.add('strike');
     if (actions[id] === 'DEFEND') panel.appendChild(node('b', '방어', 'float DEFENSE'));
-    let hits = 0;
     for (const event of events) {
-        if (String(event.targetId) !== id) continue;
-        const heal = event.type === 'HEAL';
-        if (!heal) panel.classList.add('hit');
-        const amount = node('b', (heal ? '+' : event.type === 'COUNTER' ? '반격 −' : '−') + event.amount, 'float ' + event.type);
-        amount.style.animationDelay = (160 + hits++ * 230) + 'ms';
-        panel.appendChild(amount);
+        if (String(event.targetId) === id && event.type !== 'HEAL') panel.classList.add('hit');
     }
     return panel;
+}
+
+// 화면 효과는 판정이 끝난 라운드만 사용합니다. 피해량과 행동 순서는 서버가 결정합니다.
+function battlefield(players, monster, events, actions) {
+    const hall = node('div', null, 'hall');
+    hall.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < 4; i++) hall.appendChild(node('span', null, 'torch'));
+    for (const fighter of players.concat(monster)) {
+        const enemy = Boolean(fighter.monsterId);
+        const id = enemy ? 'monster' : String(fighter.userId);
+        const actor = node('div', null, enemy ? 'actor monster' : 'actor hero');
+        const sprite = node('img');
+        sprite.alt = '';
+        sprite.src = '/assets/' + (enemy ? fighter.monsterId : 'hero') + '.png';
+        actor.appendChild(sprite);
+        if (actions[id] === 'DEFEND') actor.classList.add('act-DEFEND');
+        let delay = 0;
+        for (const event of events) {
+            const source = String(event.sourceId) === id;
+            const target = String(event.targetId) === id;
+            if (source) {
+                if (event.type === 'COUNTER') actor.classList.add('riposte');
+                else if (event.type === 'HEAL') actor.classList.add('act-HEAL');
+                else actor.classList.add('act-ATTACK');
+                actor.style.animationDelay = delay + 'ms';
+            }
+            delay += 200;
+            if (!target) continue;
+            const healing = event.type === 'HEAL';
+            if (!healing) {
+                actor.classList.add('hurt');
+                sprite.style.animationDelay = delay + 'ms';
+                const impact = node('span', null, 'impact');
+                impact.style.animationDelay = delay + 'ms';
+                actor.appendChild(impact);
+            }
+            const amount = node('b', (healing ? '+' : '−') + event.amount, 'float ' + event.type);
+            amount.style.animationDelay = delay + 'ms';
+            actor.appendChild(amount);
+        }
+        if (!fighter.hp) actor.classList.add('fallen');
+        hall.appendChild(actor);
+    }
+    // 마지막 타격이 보인 뒤에 보상 카드를 엽니다.
+    if (!monster.hp) hall.style.animationDelay = (events.length * 200 + 120) + 'ms';
+    return hall;
 }
 
 // 서버의 활동 단계에 맞춰 대기방, 맵, 전투, 보상 또는 종료 화면을 그립니다.
@@ -329,6 +369,7 @@ async function activity(serial) {
 
     append(panel, [controls]);
     const sections = [panel];
+    view.className = 'dungeon ' + state.status;
     const party = node('div', null, 'party');
     // 제출 상태만 바뀐 응답에는 직전 라운드의 피해 효과를 다시 재생하지 않습니다.
     const roundKey = lastRound ? battle.battleId + ':' + lastRound.roundNumber : '';
@@ -346,19 +387,23 @@ async function activity(serial) {
         if (changedPhase) delete previousHp.monster;
         const enemy = fighterView(battle.monster, events, actions);
         if (changedPhase) enemy.classList.add('arrive');
-        sections.push(enemy);
+        sections.push(battlefield(state.players, battle.monster, events, actions), enemy);
     }
     if (state.status === 'REWARD_SELECTION') {
         if (fresh && changedPhase) {
-            const defeated = fighterView(battle.monster, events, actions);
+            const defeated = battlefield(state.players, battle.monster, events, actions);
             defeated.classList.add('defeated');
             sections.push(defeated);
         }
-        sections.push(reward(path, rewardOffer, changedPhase));
+        const rewards = reward(path, rewardOffer, changedPhase);
+        if (fresh) rewards.style.setProperty('--reveal', (events.length * 200 + 420) + 'ms');
+        sections.push(rewards);
     }
-    sections.push(party);
+    if (floorMap) {
+        const { map, guide } = rooms(path, floorMap, host);
+        sections.push(map, party, guide);
+    } else sections.push(party);
     if (state.status === 'WAITING') sections.push(node('p', host ? '혼자서도 시작할 수 있어요.' : '방장이 게임을 시작하면 탐험에 참가합니다.'));
-    if (state.status === 'ROOM_SELECTION') sections.push(rooms(path, floorMap, host));
     if (state.status === 'IN_BATTLE') sections.push(battleActions(battle));
     if (lastRound) sections.push(roundLog(lastRound, state.players, battle.monster.name));
     render(sections);
@@ -369,23 +414,42 @@ async function activity(serial) {
 }
 
 function rooms(path, floorMap, host) {
-    const panel = node('section', undefined, 'panel');
-    const choices = node('div', undefined, 'actions');
-    append(panel, [node('h2', host ? '다음 탐험 방 선택' : '방장의 선택을 기다리는 중')]);
+    const map = node('section', null, 'roadmap');
+    const floor = floorMap.floor;
+    const first = floor - (floor - 1) % 5;
+    const heading = node('h2', '던전 탐험');
+    map.appendChild(heading);
 
-    if (floorMap.floor % 5 === 0) {
-        panel.appendChild(node('p', '특수층 · 몬스터 능력치 ' + (floorMap.floor % 10 === 0 ? 3 : 2) + '배 · 보상 2개'));
+    // 다음 층은 아직 서버가 방을 만들지 않았으므로 도달 여부만 그립니다.
+    for (let level = first + 4; level >= first; level--) {
+        const row = node('div', null, 'level');
+        const label = node('strong', '지하 ' + level + '층');
+        if (level === floor) {
+            row.classList.add('current');
+            label.setAttribute('aria-current', 'step');
+            const choices = node('div', null, 'doors');
+            for (const room of floorMap.rooms) {
+                const door = button('방 ' + room.index, () => command(() =>
+                    request(path + '/rooms/select', { floor, roomId: room.roomId })));
+                door.disabled = !host;
+                choices.appendChild(door);
+            }
+            append(row, [choices, label]);
+        } else {
+            row.classList.add(level < floor ? 'cleared' : 'locked');
+            label.textContent += level < floor ? '  ✓' : '';
+            label.setAttribute('aria-label', label.textContent + (level < floor ? ' 통과' : ' 잠김'));
+            row.appendChild(label);
+        }
+        map.appendChild(row);
     }
-    choices.className = 'doors';
-    for (const room of floorMap.rooms) {
-        const control = button('탐험 방 ' + room.index, () => command(() =>
-            request(path + '/rooms/select', { floor: floorMap.floor, roomId: room.roomId })));
-        control.disabled = !host;
-        append(choices, [control]);
-    }
-
-    append(panel, [choices]);
-    return panel;
+    const guide = node('div', null, 'guide');
+    append(guide, [node('h2', host ? '진입할 방 선택' : '방장의 선택을 기다리는 중'),
+        node('p', host ? '지도에서 이번 층의 방을 하나 고르세요.' : '방장이 방을 고르면 함께 전투를 시작합니다.')]);
+    const special = first + 4;
+    guide.appendChild(node('p', '지하 ' + special + '층 · 몬스터 능력치 ' +
+        (special % 10 === 0 ? 3 : 2) + '배 · 보상 2개', 'special'));
+    return { map, guide };
 }
 
 // 서버가 허용한 행동을 표시하고 제출한 뒤에는 대기 상태를 보여줍니다.
