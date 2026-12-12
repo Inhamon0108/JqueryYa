@@ -1,45 +1,37 @@
 const assert = require('chai').assert;
 const { GameSession } = require('../src/game/game-session');
-const { stageOf, rollMultiplier, monsters } = require('../src/game/rules');
-const { resolve } = require('../src/game/battle');
+const { stageOf, rollMultiplier } = require('../src/game/rules');
+const { resolve, newRound } = require('../src/game/battle');
 const { activitySummary, actionView } = require('../src/game/views');
+const { Player } = require('../src/game/player');
 const models = require('../src/models');
 
-const catalogue = monsters.map(row => ({ id: row[0] }));
 function lobby() {
-    const gameSession = new GameSession({
-        id: '1',
-        hostId: '1',
-        status: 'WAITING',
-        playerCount: 1,
-        version: 1,
-        clearedFloors: 0
-    });
-    gameSession.open(1000);
-    return gameSession;
+    const host = new Player({ userId: '1', joinOrder: 1 });
+    return new GameSession({
+        id: '1', host_id: '1', status: 'WAITING', player_count: 1, version: 1, cleared_floors: 0
+    }, [host]);
 }
 
 describe('게임 규칙', () => {
     it('게임 시작 - 활동 ID 유지 검증', () => {
         const gameSession = lobby();
         assert.equal(activitySummary(gameSession).activityId, '1');
-        gameSession.startGame('1', catalogue);
+        gameSession.startGame('1');
         assert.equal(gameSession.id, '1');
         assert.equal(gameSession.status, 'ROOM_SELECTION');
         assert.equal(gameSession.players[0].stats.maxHp, 100);
     });
     it('대기방 - 2인 정원과 방장 권한 검증', () => {
         const gameSession = lobby();
-        gameSession.joinLobby('2', 1000);
-        assert.throws(() => gameSession.joinLobby('3', 1000));
-        assert.throws(() =>
-            gameSession.startGame('2', catalogue)
-        );
+        gameSession.joinLobby('2');
+        assert.throws(() => gameSession.joinLobby('3'));
+        assert.throws(() => gameSession.startGame('2'));
         assert.equal(gameSession.playerCount, 2);
     });
     it('대기방 이탈 - 참가자 이탈과 방장 취소 구분 검증', () => {
         const gameSession = lobby();
-        gameSession.joinLobby('2', 1000);
+        gameSession.joinLobby('2');
         assert.equal(gameSession.leaveLobby('2'), 'LEFT');
         assert.equal(gameSession.leaveLobby('1'), 'CANCELLED');
     });
@@ -49,22 +41,21 @@ describe('게임 규칙', () => {
     it('일반층과 특수층 승리 시 각각 1점만 얻고 특수층에서 보상 2개를 고른다', () => {
         for (const floor of [1, 5, 10, 11]) {
             const game = lobby();
-            game.startGame('1', catalogue);
+            game.startGame('1');
             game.floor = floor;
             game.clearedFloors = floor - 1;
             const multiplierUnits = rollMultiplier(floor, () => 0);
             if (floor === 5) assert.equal(multiplierUnits, 8);
             if (floor === 10) assert.equal(multiplierUnits, 12);
-            const battle = game.selectRoom('1', floor, {
-                floor, roomId: '1', multiplierUnits,
-                monster: { id: '1', name: '슬라임', maxHp: 1, attack: 1, defense: 0, heal: 0, counterChance: 0 }
-            });
+            const room = { id: '1', floor, multiplier_units: multiplierUnits };
+            const monster = { id: '1', name: '슬라임', maxHp: 1, attack: 1, defense: 0, heal: 0, counterChance: 0 };
+            const battle = game.selectRoom('1', floor, room, monster);
             battle.id = '1';
-            game.linkBattle(battle.id);
-            const round = battle.firstRound();
+            game.currentBattleId = battle.id;
+            const round = newRound(battle);
             const result = game.submitAction(battle, round, '1', 'ATTACK', () => 0);
             assert.include(actionView(game, battle, round, result), { gainedScore: 1, score: floor });
-            const offer = game.changes.newReward;
+            const offer = result.reward;
             assert.equal(offer.pickCount, floor % 5 === 0 ? 2 : 1);
             if (offer.pickCount === 2) {
                 const code = offer.options[0].code;
@@ -74,7 +65,7 @@ describe('게임 규칙', () => {
     });
     it('10층 통과 시 최대 HP의 70%를 회복하고 사망자는 다음 층에서 부활한다', () => {
         const game = lobby();
-        game.startGame('1', catalogue);
+        game.startGame('1');
         const stats = game.players[0].stats.withHp(15);
         assert.equal(stats.nextFloor(9).hp, 15);
         assert.equal(stats.nextFloor(10).hp, 85);
@@ -82,7 +73,7 @@ describe('게임 규칙', () => {
     });
     it('최대 HP 보상은 최대치만 올리고 부활할 때 새 최대치를 적용한다', () => {
         const game = lobby();
-        game.startGame('1', catalogue);
+        game.startGame('1');
         const stats = game.players[0].stats;
         const options = [{ code: 'MAX_HP', amount: 10 }];
         const alive = stats.reward(options).nextFloor(1);

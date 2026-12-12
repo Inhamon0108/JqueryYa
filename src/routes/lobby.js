@@ -1,17 +1,22 @@
 const express = require('express');
-const { Activity, ActivityPlayer, ActiveMembership, Profile, Monster } = require('../models');
+const { Activity, ActivityPlayer, ActiveMembership, Profile } = require('../models');
 const { isLoggedIn, loadActivity } = require('./helpers');
 const { id, page, string, shortName } = require('../validate');
 const { fault } = require('../errors');
-const { sessionFrom } = require('../game/mappers');
 const { leaveActivity } = require('../game/finish');
-const { conflict } = require('../game/game-session');
+const { GameSession, conflict } = require('../game/game-session');
 const state = require('../game/state');
 const { activitySummary } = require('../game/views');
 const { maxPlayers } = require('../game/rules');
 
 const router = express.Router();
 router.use(isLoggedIn);
+
+async function addPlayer(activityId, userId, joinOrder) {
+    await ActivityPlayer.create({
+        activity_id: activityId, user_id: userId, join_order: joinOrder, last_seen_at: new Date()
+    });
+}
 
 // 대기방 생성부터 탐험 종료까지 동일한 activityId를 사용합니다.
 router.route('/')
@@ -33,11 +38,10 @@ router.route('/')
                 const row = await Activity.create(
                     { host_id: req.user.id, name: name || fallback }
                 );
-                const gameSession = sessionFrom(row);
+                const gameSession = new GameSession(row);
                 try {
                     await ActiveMembership.create({ activity_id: row.id, user_id: req.user.id });
-                    gameSession.open(Date.now());
-                    await state.save(gameSession);
+                    await addPlayer(row.id, req.user.id, 1);
                 } catch (err) {
                     await Activity.destroy({ where: { id: row.id } });
                     throw err;
@@ -87,14 +91,15 @@ router.post('/:activityId/join', async (req, res, next) => {
             const gameSession = await state.loadSession(activityId);
             if (!gameSession) throw fault('NOT_FOUND', '활동을 찾을 수 없습니다.');
 
-            gameSession.joinLobby(req.user.id, Date.now());
+            gameSession.joinLobby(req.user.id);
             if (await ActiveMembership.findOne({ where: { user_id: req.user.id } }))
                 throw fault('ALREADY_IN_ACTIVITY', '이미 참가 중인 활동이 있습니다.');
 
             const where = { activity_id: activityId, user_id: req.user.id };
             await ActiveMembership.create(where);
             try {
-                await state.save(gameSession);
+                await addPlayer(activityId, req.user.id, gameSession.playerCount);
+                await state.saveActivity(gameSession);
             } catch (err) {
                 await ActivityPlayer.destroy({ where });
                 await ActiveMembership.destroy({ where });
@@ -135,15 +140,10 @@ router.post('/:activityId/start', async (req, res, next) => {
 
         const data = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
-            gameSession.requireStart(req.user.id);
-
-            const catalogue = await Monster.findAll({
-                order: [['id', 'ASC']],
-                attributes: ['id', 'name']
-            });
-
-            gameSession.startGame(req.user.id, catalogue);
-            await state.save(gameSession);
+            gameSession.startGame(req.user.id);
+            await state.savePlayers(gameSession);
+            await state.createRooms(gameSession);
+            await state.saveActivity(gameSession);
 
             const result = activitySummary(gameSession);
             result.floor = 1;

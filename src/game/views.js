@@ -76,8 +76,7 @@ function actionView(gameSession, battle, round, transition) {
         response.requiredCount = round.expectedUsers.length;
         return response;
     }
-    const next = gameSession.changes.nextRound;
-    response.nextRoundNumber = next ? next.number : null;
+    response.nextRoundNumber = battle.status === 'ACTIVE' ? battle.roundNumber : null;
     response.battleStatus = outcome.status;
     response.result = {
         events: outcome.events,

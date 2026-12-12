@@ -569,8 +569,8 @@ describe('API 테스트', function () {
 
             // 참가자를 중복 저장하면 복합 기본키 제약으로 두 번째 저장이 실패합니다.
             const session = await loadSession(game.activityId);
-            session.finish('PLAYER_LEFT', Date.now());
-            const participants = session.changes.finished.participants;
+            session.finish('PLAYER_LEFT');
+            const participants = session.players;
             participants[1].userId = participants[0].userId;
             try {
                 await recordFinished(session);

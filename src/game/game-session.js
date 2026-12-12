@@ -1,25 +1,30 @@
 const { fault } = require('../errors');
-const { maxPlayers, initial, scale, generateRooms } = require('./rules');
+const { maxPlayers, initial, scale } = require('./rules');
 const { Player, PlayerStats, RewardOffer } = require('./player');
-const { Battle, stale, monsterMove, resolve } = require('./battle');
+const { stale, monsterMove, resolve } = require('./battle');
 
 const conflict = () => fault('INVALID_STATE', '현재 상태에서는 실행할 수 없습니다.');
 const playing = status => status === 'ROOM_SELECTION' || status === 'IN_BATTLE' || status === 'REWARD_SELECTION';
 
-// Activity는 대기부터 종료까지의 게임 활동이며 GameSession이 상태 전이와 저장할 변경을 관리합니다.
+// 활동 한 건과 참가자 목록으로 현재 게임을 불러옵니다.
 class GameSession {
-    constructor(data, players = []) {
-        for (const key of Object.keys(data)) this[key] = data[key];
+    constructor(row, players = []) {
+        this.id = String(row.id);
+        this.hostId = String(row.host_id);
+        this.name = row.name;
+        this.status = row.status;
+        this.version = row.version;
+        this.playerCount = row.player_count;
         this.players = players;
-        this.changes = { state: {}, players: {} };
-    }
-
-    change(values) {
-        values.version = this.version + 1;
-        for (const key of Object.keys(values)) {
-            this[key] = values[key];
-            this.changes.state[key] = values[key];
-        }
+        this.floor = row.floor;
+        this.clearedFloors = row.cleared_floors;
+        this.selectedRoomId = row.selected_room_id ? String(row.selected_room_id) : null;
+        this.currentBattleId = row.current_battle_id ? String(row.current_battle_id) : null;
+        this.recordId = row.record_id ? String(row.record_id) : null;
+        this.endReason = row.end_reason;
+        this.startedAt = row.started_at;
+        this.endedAt = row.ended_at;
+        this.purgedAt = row.purged_at;
     }
 
     member(userId) {
@@ -30,84 +35,50 @@ class GameSession {
         if (this.hostId !== userId) throw fault('HOST_ONLY', '방장만 실행할 수 있습니다.');
     }
 
-    addPlayer(userId, joinOrder, now) {
-        const player = new Player({ userId, joinOrder, lastSeenAt: new Date(now) });
-        this.players.push(player);
-        this.changes.added = player;
-    }
-
-    open(now) {
-        if (this.status !== 'WAITING' || this.players.length) throw conflict();
-        this.addPlayer(this.hostId, 1, now);
-    }
-
-    joinLobby(userId, now) {
+    joinLobby(userId) {
         if (this.status !== 'WAITING') throw conflict();
         if (this.playerCount >= maxPlayers) throw fault('ACTIVITY_FULL', '대기방이 가득 찼습니다.');
         if (this.member(userId))
             throw fault('ALREADY_IN_ACTIVITY', '이미 참가 중인 활동이 있습니다.');
 
-        this.addPlayer(userId, this.playerCount + 1, now);
-        this.change({ playerCount: this.playerCount + 1 });
+        this.playerCount++;
+        this.players.push(new Player({ userId, joinOrder: this.playerCount }));
     }
 
     leaveLobby(userId) {
         if (this.status !== 'WAITING') throw conflict();
         if (!this.member(userId)) throw fault('FORBIDDEN', '활동 참가자만 접근할 수 있습니다.');
 
-        if (userId === this.hostId) {
-            this.changes.deleteSession = true;
-            return 'CANCELLED';
-        }
-
-        // 정원은 두 명이므로 참가자가 나가면 방장만 남습니다.
+        if (userId === this.hostId) return 'CANCELLED';
         this.players = [this.member(this.hostId)];
-        this.changes.removed = userId;
-        this.change({ playerCount: this.playerCount - 1 });
+        this.playerCount = 1;
         return 'LEFT';
     }
 
-    requireStart(userId) {
+    startGame(userId) {
         this.requireHost(userId);
-        if (
-            this.status !== 'WAITING' ||
-            this.players.length < 1 ||
-            this.players.length > maxPlayers
-        )
+        if (this.status !== 'WAITING' || !this.players.length || this.players.length > maxPlayers)
             throw conflict();
+        for (const player of this.players) player.stats = new PlayerStats(initial);
+        this.status = 'ROOM_SELECTION';
+        this.floor = 1;
+        this.startedAt = new Date();
     }
 
-    startGame(userId, catalogue) {
-        this.requireStart(userId);
-        this.changes.rooms = generateRooms(1, catalogue);
-        for (const player of this.players) this.setStats(player, new PlayerStats(initial));
-        this.change({ status: 'ROOM_SELECTION', floor: 1, startedAt: new Date() });
-    }
-
-    requireRoomSelection(userId, floor) {
+    selectRoom(userId, floor, room, monster) {
         this.requireHost(userId);
         this.requireFloor('ROOM_SELECTION', floor);
-    }
-
-    selectRoom(userId, floor, selected) {
-        this.requireRoomSelection(userId, floor);
-        if (!selected || selected.floor !== floor)
+        if (!room || room.floor !== floor || !monster)
             throw fault('STALE_ROOM', '현재 층의 방을 선택해야 합니다.');
 
-        const { roomId, multiplierUnits, monster } = selected;
-        const battle = new Battle({
-            activityId: this.id,
-            roomId,
-            floor,
-            multiplierUnits,
-            monster: scale(monster, floor, multiplierUnits),
+        this.status = 'IN_BATTLE';
+        this.selectedRoomId = String(room.id);
+        return {
+            activityId: this.id, floor, status: 'ACTIVE', roundNumber: 1,
+            multiplierUnits: room.multiplier_units,
+            monster: scale(monster, floor, room.multiplier_units),
             players: this.players.map(player => player.snapshot())
-        });
-
-        this.changes.newBattle = battle;
-        this.changes.nextRound = battle.firstRound();
-        this.change({ status: 'IN_BATTLE', selectedRoomId: roomId });
-        return battle;
+        };
     }
 
     submitAction(battle, round, userId, action, rng = Math.random) {
@@ -123,12 +94,10 @@ class GameSession {
         )
             throw conflict();
 
-        battle.requireCurrent(round);
-        if (round.submit(this.member(userId), action)) this.changes.round = round;
-        if (!round.ready()) {
-            if (!previous) this.change({});
-            return {};
-        }
+        if (round.number !== battle.roundNumber) throw stale();
+        if (previous) return { duplicate: true };
+        round.submit(this.member(userId), action);
+        if (!round.ready()) return {};
 
         const move = monsterMove(this.floor, rng);
         const outcome = resolve(
@@ -138,31 +107,25 @@ class GameSession {
             move,
             rng
         );
-        const time = Date.now();
-
-        round.resolvedAt = new Date(time);
-        this.changes.round = round;
-        this.changes.battle = battle;
-        this.changes.nextRound = battle.applyOutcome(outcome, time);
-        for (let index = 0; index < this.players.length; index++) {
-            const player = this.players[index];
-            this.setStats(player, player.stats.withHp(outcome.players[index].hp));
+        round.resolvedAt = new Date();
+        battle.status = outcome.status;
+        battle.monster = outcome.monster;
+        battle.players = outcome.players;
+        if (outcome.status === 'ACTIVE') battle.roundNumber++;
+        else battle.endedAt = round.resolvedAt;
+        for (let i = 0; i < this.players.length; i++) {
+            const player = this.players[i];
+            player.stats = player.stats.withHp(outcome.players[i].hp);
         }
 
         const result = { move, outcome };
         if (battle.status === 'WON') {
-            this.changes.newReward = RewardOffer.generate(this.floor, rng);
-            this.change({
-                status: 'REWARD_SELECTION',
-                scoreUnits: this.clearedFloors + 1,
-                clearedFloors: this.clearedFloors + 1
-            });
+            this.status = 'REWARD_SELECTION';
+            this.clearedFloors++;
+            result.reward = RewardOffer.generate(this.floor, rng);
         } else if (battle.status === 'LOST') {
-            this.finish('DEFEAT', time);
-        } else {
-            this.change({});
+            this.finish('DEFEAT', round.resolvedAt);
         }
-
         return result;
     }
 
@@ -170,80 +133,31 @@ class GameSession {
         if (this.status !== status || this.floor !== floor) throw conflict();
     }
 
-    selectReward(userId, floor, offer, choices) {
-        this.requireFloor('REWARD_SELECTION', floor);
-        if (!offer || offer.floor !== floor) throw conflict();
+    selectReward(userId, offer, choices) {
         const player = this.member(userId);
         if (!player) throw fault('FORBIDDEN', '활동 참가자만 접근할 수 있습니다.');
-
         const chosen = offer.select(userId, choices);
         if (!chosen) return false;
+        player.stats = player.stats.reward(chosen);
 
-        this.setStats(player, player.stats.reward(chosen));
-        this.changes.reward = offer;
-        if (offer.allSelected(this.players)) return true;
-
-        this.change({});
-        return false;
-    }
-
-    advanceFloor(offer, catalogue) {
-        this.requireFloor('REWARD_SELECTION', offer.floor);
-        if (offer !== this.changes.reward || !offer.allSelected(this.players)) throw conflict();
-        const nextFloor = this.floor + 1;
-        for (const player of this.players)
-            this.setStats(player, player.stats.nextFloor(this.floor));
-
-        offer.completedAt = new Date();
-        this.changes.rooms = generateRooms(nextFloor, catalogue);
-        this.change({
-            status: 'ROOM_SELECTION',
-            floor: nextFloor,
-            currentBattleId: null,
-            selectedRoomId: null
-        });
-    }
-
-    finish(reason, time) {
-        if (this.status === 'FINISHED') return;
-        if (!playing(this.status)) throw conflict();
-
-        const endedAt = new Date(time);
-        this.changes.cancelBattleId = this.currentBattleId;
-        this.changes.finished = {
-            activityId: this.id,
-            reachedFloor: this.floor,
-            clearedFloors: this.clearedFloors,
-            playedAt: endedAt.toISOString(),
-            endReason: reason,
-            participants: this.players.map(({ userId, joinOrder }) => ({ userId, joinOrder }))
-        };
-        this.change({ status: 'FINISHED', endReason: reason, endedAt });
-    }
-
-    attachRecord(id) {
-        this.recordId = id;
-        this.changes.state.recordId = id;
-    }
-
-    linkBattle(id) {
-        this.currentBattleId = id;
-        this.changes.state.currentBattleId = id;
-    }
-
-    purge(cutoff) {
-        if (this.status !== 'FINISHED' || this.purgedAt || this.endedAt.getTime() > cutoff)
-            return false;
-
-        this.changes.purgeDetails = true;
-        this.change({ purgedAt: new Date(), currentBattleId: null, selectedRoomId: null });
+        // 전원이 골랐을 때만 체력 회복과 다음 층 이동을 처리합니다.
+        if (offer.allSelected(this.players)) {
+            for (const member of this.players) member.stats = member.stats.nextFloor(this.floor);
+            offer.completedAt = new Date();
+            this.floor++;
+            this.status = 'ROOM_SELECTION';
+            this.currentBattleId = null;
+            this.selectedRoomId = null;
+        }
         return true;
     }
 
-    setStats(player, stats) {
-        player.stats = stats;
-        this.changes.players[player.userId] = stats;
+    finish(reason, time = new Date()) {
+        if (!playing(this.status)) throw conflict();
+        this.status = 'FINISHED';
+        this.endReason = reason;
+        this.endedAt = time;
     }
 }
 
-module.exports = { GameSession, conflict, playing };
+module.exports = { GameSession, conflict };

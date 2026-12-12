@@ -1,30 +1,29 @@
 const { Op } = require('sequelize');
-const { playing } = require('./game-session');
-const { Activity, ActivityPlayer, Profile, Record, RecordPlayer, ActiveMembership } = require('../models');
+const {
+    Activity, ActivityPlayer, ActiveMembership, Profile, Record, RecordPlayer,
+    Battle, Round, Reward, Room
+} = require('../models');
 const state = require('./state');
 
 // 게임 종료와 전적 저장은 순서대로 처리합니다.
 async function recordFinished(gameSession) {
-    const event = gameSession.changes.finished;
-    if (!event) return gameSession.recordId;
+    if (gameSession.recordId) return gameSession.recordId;
 
     const profiles = await Profile.findAll({
-        where: { user_id: event.participants.map(player => player.userId) }
+        where: { user_id: gameSession.players.map(player => player.userId) }
     });
     const names = {};
     for (const row of profiles) names[row.user_id] = row.nickname;
-    const record = await Record.create(
-        {
-            activity_id: event.activityId,
-            score_units: event.clearedFloors,
-            reached_floor: event.reachedFloor,
-            cleared_floors: event.clearedFloors,
-            played_at: new Date(event.playedAt),
-            end_reason: event.endReason
-        }
-    );
+    const record = await Record.create({
+        activity_id: gameSession.id,
+        score_units: gameSession.clearedFloors,
+        reached_floor: gameSession.floor,
+        cleared_floors: gameSession.clearedFloors,
+        played_at: gameSession.endedAt,
+        end_reason: gameSession.endReason
+    });
     try {
-        for (const player of event.participants) {
+        for (const player of gameSession.players) {
             await RecordPlayer.create({
                 record_id: record.id,
                 user_id: player.userId,
@@ -37,27 +36,40 @@ async function recordFinished(gameSession) {
         await Record.destroy({ where: { id: record.id } });
         throw err;
     }
-    gameSession.attachRecord(String(record.id));
-    return String(record.id);
+    gameSession.recordId = String(record.id);
+    return gameSession.recordId;
 }
 
-async function leaveActivity(gameSession, userId) {
+async function leaveActivity(gameSession, userId, reason = 'PLAYER_LEFT') {
+    const activityId = gameSession.id;
     if (gameSession.status === 'WAITING') {
         const result = gameSession.leaveLobby(userId);
-        if (result === 'LEFT')
-            await ActiveMembership.destroy({
-                where: { activity_id: gameSession.id, user_id: userId }
-            });
-        await state.save(gameSession);
-        return { activityId: gameSession.id, result };
+        if (result === 'CANCELLED') {
+            await Activity.destroy({ where: { id: activityId } });
+        } else {
+            const where = { activity_id: activityId, user_id: userId };
+            await ActiveMembership.destroy({ where });
+            await ActivityPlayer.destroy({ where });
+            await state.saveActivity(gameSession);
+        }
+        return { activityId, result };
     }
-    gameSession.finish('PLAYER_LEFT', Date.now());
-    const recordId = await recordFinished(gameSession);
-    await state.save(gameSession);
+
+    if (gameSession.status !== 'FINISHED') {
+        gameSession.finish(reason);
+        await recordFinished(gameSession);
+        if (gameSession.currentBattleId) {
+            await Battle.update(
+                { status: 'CANCELLED', ended_at: gameSession.endedAt },
+                { where: { id: gameSession.currentBattleId, status: 'ACTIVE' } }
+            );
+        }
+        await state.saveActivity(gameSession);
+    }
     return {
         activityId: gameSession.id,
         result: 'FINISHED',
-        recordId,
+        recordId: gameSession.recordId,
         score: gameSession.clearedFloors
     };
 }
@@ -91,14 +103,7 @@ async function runCleanup() {
                         if (player.userId === gameSession.hostId) break;
                     }
                 }
-                if (!lost) return;
-                if (playing(gameSession.status)) {
-                    gameSession.finish('DISCONNECTED', Date.now());
-                    await recordFinished(gameSession);
-                    await state.save(gameSession);
-                } else {
-                    await leaveActivity(gameSession, lost.userId);
-                }
+                if (lost) await leaveActivity(gameSession, lost.userId, 'DISCONNECTED');
             });
         } catch (err) {
             console.error(
@@ -113,11 +118,7 @@ async function runCleanup() {
     for (const candidate of finished) {
         try {
             await state.inOrder(async () => {
-                const gameSession = await state.loadSession(String(candidate.id), {
-                    includePlayers: false
-                });
-                if (gameSession && gameSession.purge(Date.now() - retentionMs))
-                    await state.save(gameSession);
+                await purgeDetails(candidate.id, now);
             });
         } catch (err) {
             console.error(
@@ -125,6 +126,23 @@ async function runCleanup() {
             );
         }
     }
+}
+
+// 종료된 활동의 상세 정보만 지우고 전적은 남깁니다.
+async function purgeDetails(id, now) {
+    const activity = await Activity.findOne({ where: { id, status: 'FINISHED', purged_at: null } });
+    if (!activity || !activity.ended_at || activity.ended_at.getTime() > now - retentionMs) return;
+    const where = { activity_id: id };
+    const battles = await Battle.findAll({ where, attributes: ['id'] });
+    await Round.destroy({ where: { battle_id: battles.map(battle => battle.id) } });
+    await Battle.update({ monster_state: null, player_state: null, room_id: null }, { where });
+    await Reward.destroy({ where });
+    await Room.destroy({ where });
+    await ActivityPlayer.destroy({ where });
+    await Activity.update({
+        purged_at: new Date(), current_battle_id: null,
+        selected_room_id: null, version: activity.version + 1
+    }, { where: { id } });
 }
 
 function startCleanup() {

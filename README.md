@@ -114,7 +114,7 @@ $env:RPG_TEST_MYSQL_PORT='23419'; npm run test-api
 2. `game/game-session.js`에서 진행 단계를 확인합니다. 몬스터와 배율은 `game/rules.js`에 있습니다.
 3. `routes/battle.js`에서 행동을 받고 `game/battle.js`에서 라운드와 전투 결과를 계산합니다.
 4. `game/player.js`에서 보상과 능력치를 반영합니다. 종료와 전적 저장은 `game/finish.js`에서 처리합니다.
-5. DB 조회 결과 변환은 `game/mappers.js`, 변경 사항 저장은 `game/state.js`, 응답 작성은 `game/views.js`에서 담당합니다.
+5. 방 선택 라우터에서 `Battle.create`, 행동 제출 라우터에서 `Round.update`, 보상 선택 라우터에서 `Reward.update`를 확인할 수 있습니다. 여러 라우터가 함께 쓰는 활동·참가자 저장 함수는 `game/state.js`, 응답을 만드는 함수는 `game/views.js`에 있습니다.
 
 ## API 목록
 

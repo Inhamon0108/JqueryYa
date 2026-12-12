@@ -1,12 +1,12 @@
 const express = require('express');
-const { Profile, Room, Monster, Reward } = require('../models');
+const { Profile, Room, Battle, Reward } = require('../models');
 const { isLoggedIn, loadActivity } = require('./helpers');
 const { id, integer } = require('../validate');
 const { activitySummary, activityView, playersView } = require('../game/views');
 const { stageOf } = require('../game/rules');
 const { conflict } = require('../game/game-session');
 const state = require('../game/state');
-const { monsterFrom, roomFrom, rewardFrom } = require('../game/mappers');
+const { RewardOffer } = require('../game/player');
 const { leaveActivity } = require('../game/finish');
 
 const router = express.Router();
@@ -115,20 +115,19 @@ router.post('/:activityId/rooms/select', async (req, res, next) => {
 
         const data = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
-            gameSession.requireRoomSelection(req.user.id, floor);
-
-            const room = roomFrom(
-                await Room.findOne({
-                    where: { id: roomId, activity_id: activityId, floor }
-                })
-            );
-            const monster = room
-                ? monsterFrom(await Monster.findOne({ where: { id: room.monsterId } }))
-                : null;
-
-            if (room) room.monster = monster;
-            const battle = gameSession.selectRoom(req.user.id, floor, room);
-            await state.save(gameSession);
+            const room = await Room.findOne({ where: { id: roomId, activity_id: activityId, floor } });
+            const monster = room ? await state.loadMonster(room.monster_id) : null;
+            const battle = gameSession.selectRoom(req.user.id, floor, room, monster);
+            const row = await Battle.create({
+                activity_id: activityId, room_id: roomId, floor,
+                multiplier_units: battle.multiplierUnits,
+                monster_state: JSON.stringify(battle.monster),
+                player_state: JSON.stringify(battle.players)
+            });
+            battle.id = String(row.id);
+            gameSession.currentBattleId = battle.id;
+            await state.createRound(battle);
+            await state.saveActivity(gameSession);
 
             const result = activitySummary(gameSession);
             result.battleId = battle.id;
@@ -142,6 +141,15 @@ router.post('/:activityId/rooms/select', async (req, res, next) => {
     }
 });
 
+async function loadReward(activityId, floor) {
+    const row = await Reward.findOne({ where: { activity_id: activityId, floor } });
+    if (!row) throw conflict();
+    return new RewardOffer({
+        floor, pickCount: row.pick_count, completedAt: row.completed_at,
+        options: state.readState(row.options), selections: state.readState(row.selections)
+    });
+}
+
 // 현재 층의 보상 선택지 조회
 router.get('/:activityId/rewards', async (req, res, next) => {
     try {
@@ -151,11 +159,7 @@ router.get('/:activityId/rewards', async (req, res, next) => {
             const gameSession = await loadActivity(activityId, req.user.id);
             gameSession.requireFloor('REWARD_SELECTION');
 
-            const reward = rewardFrom(
-                await Reward.findOne({
-                    where: { activity_id: activityId, floor: gameSession.floor }
-                })
-            );
+            const reward = await loadReward(activityId, gameSession.floor);
 
             return {
                 floor: gameSession.floor,
@@ -185,36 +189,21 @@ router.post('/:activityId/rewards/select', async (req, res, next) => {
             const retry = gameSession.status === 'ROOM_SELECTION' && gameSession.floor === floor + 1;
             if (!retry) gameSession.requireFloor('REWARD_SELECTION', floor);
 
-            const reward = rewardFrom(
-                await Reward.findOne({
-                    where: { activity_id: activityId, floor }
-                })
-            );
-
+            const reward = await loadReward(activityId, floor);
             if (retry) {
-                if (!reward || !reward.completedAt || !reward.selections[req.user.id]) throw conflict();
+                if (!reward.completedAt || !reward.selections[req.user.id]) throw conflict();
                 reward.select(req.user.id, req.body.choices);
-                return { accepted: true, status: gameSession.status, floor: gameSession.floor,
-                    stage: stageOf(gameSession.floor) };
+            } else if (gameSession.selectReward(req.user.id, reward, req.body.choices)) {
+                await state.savePlayers(gameSession);
+                await Reward.update({
+                    selections: JSON.stringify(reward.selections), completed_at: reward.completedAt
+                }, { where: { activity_id: activityId, floor } });
+                if (reward.completedAt) await state.createRooms(gameSession);
+                await state.saveActivity(gameSession);
             }
-            const complete = gameSession.selectReward(
-                req.user.id,
-                floor,
-                reward,
-                req.body.choices
-            );
-            if (complete) {
-                const catalogue = await Monster.findAll({
-                    order: [['id', 'ASC']],
-                    attributes: ['id', 'name']
-                });
-
-                gameSession.advanceFloor(reward, catalogue);
-            }
-            await state.save(gameSession);
 
             const result = { accepted: true, status: gameSession.status, floor: gameSession.floor };
-            if (complete) result.stage = stageOf(gameSession.floor);
+            if (reward.completedAt) result.stage = stageOf(gameSession.floor);
             return result;
         });
 
