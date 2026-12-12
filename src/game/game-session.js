@@ -1,30 +1,30 @@
 const { fault } = require('../errors');
-const { maxPlayers, initial, scale } = require('./rules');
+const { maxPlayers, initial, scaleMonster } = require('./rules');
 const { Player, PlayerStats, RewardOffer } = require('./player');
-const { stale, monsterMove, resolve } = require('./battle');
+const { stale, chooseMonsterAction, resolveRound } = require('./battle');
 
 const conflict = () => fault('INVALID_STATE', '현재 상태에서는 실행할 수 없습니다.');
-const playing = status => status === 'ROOM_SELECTION' || status === 'IN_BATTLE' || status === 'REWARD_SELECTION';
+const isPlaying = status => status === 'ROOM_SELECTION' || status === 'IN_BATTLE' || status === 'REWARD_SELECTION';
 
 // 활동 한 건과 참가자 목록으로 현재 게임을 불러옵니다.
 class GameSession {
-    constructor(row, players = []) {
-        this.id = String(row.id);
-        this.hostId = String(row.host_id);
-        this.name = row.name;
-        this.status = row.status;
-        this.version = row.version;
-        this.playerCount = row.player_count;
+    constructor(activity, players = []) {
+        this.id = String(activity.id);
+        this.hostId = String(activity.host_id);
+        this.name = activity.name;
+        this.status = activity.status;
+        this.version = activity.version;
+        this.playerCount = activity.player_count;
         this.players = players;
-        this.floor = row.floor;
-        this.clearedFloors = row.cleared_floors;
-        this.selectedRoomId = row.selected_room_id ? String(row.selected_room_id) : null;
-        this.currentBattleId = row.current_battle_id ? String(row.current_battle_id) : null;
-        this.recordId = row.record_id ? String(row.record_id) : null;
-        this.endReason = row.end_reason;
-        this.startedAt = row.started_at;
-        this.endedAt = row.ended_at;
-        this.purgedAt = row.purged_at;
+        this.floor = activity.floor;
+        this.clearedFloors = activity.cleared_floors;
+        this.selectedRoomId = activity.selected_room_id ? String(activity.selected_room_id) : null;
+        this.currentBattleId = activity.current_battle_id ? String(activity.current_battle_id) : null;
+        this.recordId = activity.record_id ? String(activity.record_id) : null;
+        this.endReason = activity.end_reason;
+        this.startedAt = activity.started_at;
+        this.endedAt = activity.ended_at;
+        this.purgedAt = activity.purged_at;
     }
 
     member(userId) {
@@ -76,7 +76,7 @@ class GameSession {
         return {
             activityId: this.id, floor, status: 'ACTIVE', roundNumber: 1,
             multiplierUnits: room.multiplier_units,
-            monster: scale(monster, floor, room.multiplier_units),
+            monster: scaleMonster(monster, floor, room.multiplier_units),
             players: this.players.map(player => player.snapshot())
         };
     }
@@ -84,7 +84,7 @@ class GameSession {
     submitAction(battle, round, userId, action, rng = Math.random) {
         if (!round) throw stale();
 
-        // 과거 라운드의 재전송도 첫 행동을 검사한 뒤 저장된 결과를 돌려줍니다.
+        // 응답을 못 받은 참가자가 재전송해도 피해와 점수가 중복되지 않도록 판정 전에 확인합니다.
         const previous = round.previous(userId, action);
         if (round.resolvedAt && previous === action) return { replay: round.result };
         if (
@@ -99,12 +99,12 @@ class GameSession {
         round.submit(this.member(userId), action);
         if (!round.ready()) return {};
 
-        const move = monsterMove(this.floor, rng);
-        const outcome = resolve(
+        const monsterAction = chooseMonsterAction(this.floor, rng);
+        const outcome = resolveRound(
             this.players.map(player => player.snapshot()),
             battle.monster,
             round.actions,
-            move,
+            monsterAction,
             rng
         );
         round.resolvedAt = new Date();
@@ -118,15 +118,15 @@ class GameSession {
             player.stats = player.stats.withHp(outcome.players[i].hp);
         }
 
-        const result = { move, outcome };
         if (battle.status === 'WON') {
             this.status = 'REWARD_SELECTION';
             this.clearedFloors++;
-            result.reward = RewardOffer.generate(this.floor, rng);
-        } else if (battle.status === 'LOST') {
+            return { monsterAction, outcome, reward: RewardOffer.generate(this.floor, rng) };
+        }
+        if (battle.status === 'LOST') {
             this.finish('DEFEAT', round.resolvedAt);
         }
-        return result;
+        return { monsterAction, outcome };
     }
 
     requireFloor(status, floor = this.floor) {
@@ -153,7 +153,7 @@ class GameSession {
     }
 
     finish(reason, time = new Date()) {
-        if (!playing(this.status)) throw conflict();
+        if (!isPlaying(this.status)) throw conflict();
         this.status = 'FINISHED';
         this.endReason = reason;
         this.endedAt = time;

@@ -7,16 +7,16 @@ const activitySummary = gameSession => ({
 });
 
 // 화면에 필요한 참가자 정보만 돌려줍니다.
-function playersView(gameSession, names) {
+function playersView(gameSession, nicknames) {
     return gameSession.players.map(player => {
-        const data = gameSession.status === 'FINISHED' ? { userId: player.userId } : player.snapshot();
-        data.nickname = names[player.userId] || null;
-        data.isHost = player.userId === gameSession.hostId;
-        return data;
+        const playerView = gameSession.status === 'FINISHED' ? { userId: player.userId } : player.snapshot();
+        playerView.nickname = nicknames[player.userId] || null;
+        playerView.isHost = player.userId === gameSession.hostId;
+        return playerView;
     });
 }
 
-function activityView(gameSession, names) {
+function activityView(gameSession, nicknames) {
     return {
         activityId: gameSession.id,
         status: gameSession.status,
@@ -30,7 +30,7 @@ function activityView(gameSession, names) {
         currentBattleId: gameSession.currentBattleId,
         recordId: gameSession.recordId,
         endReason: gameSession.endReason,
-        players: playersView(gameSession, names)
+        players: playersView(gameSession, nicknames)
     };
 }
 
@@ -45,10 +45,10 @@ function battleView(gameSession, battle, round, userId) {
         monster: battle.monster,
         version: gameSession.version,
         players: battle.players.map(player => {
-            const data = {};
-            for (const key of Object.keys(player)) data[key] = player[key];
-            data.submitted = Boolean(round.actions[player.userId]);
-            return data;
+            const playerView = {};
+            for (const key of Object.keys(player)) playerView[key] = player[key];
+            playerView.submitted = Boolean(round.actions[player.userId]);
+            return playerView;
         }),
         myAction: round.actions[userId] || null,
         availableActions:
@@ -62,8 +62,8 @@ function battleView(gameSession, battle, round, userId) {
     };
 }
 
-function actionView(gameSession, battle, round, transition) {
-    const { outcome, move } = transition;
+function actionView(gameSession, battle, round, submission) {
+    const { outcome, monsterAction } = submission;
     const response = {
         battleId: battle.id,
         activityId: battle.activityId,
@@ -80,7 +80,7 @@ function actionView(gameSession, battle, round, transition) {
     response.battleStatus = outcome.status;
     response.result = {
         events: outcome.events,
-        monsterAction: move,
+        monsterAction,
         actions: round.actions,
         monsterHp: outcome.monster.hp,
         players: outcome.players.map(({ userId, hp, alive }) => ({ userId, hp, alive }))

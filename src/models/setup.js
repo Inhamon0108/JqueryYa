@@ -23,9 +23,10 @@ async function seed() {
     for (const name of ['USER', 'MODERATOR', 'ADMIN', 'SUPER_ADMIN'])
         if (!await Role.findOne({ where: { name } })) await Role.create({ name });
 
-    for (const [id, name, max_hp, attack, defense, heal, counter_chance] of monsters)
-        if (!await Monster.findOne({ where: { id } }))
-            await Monster.create({ id, name, max_hp, attack, defense, heal, counter_chance });
+    for (const monster of monsters) {
+        const existing = await Monster.findOne({ where: { id: monster.id } });
+        if (!existing) await Monster.create(monster);
+    }
 }
 
 module.exports = { init, migrate, seed };

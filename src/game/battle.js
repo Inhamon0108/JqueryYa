@@ -1,4 +1,4 @@
-const { actions, pick } = require('./rules');
+const { actions, pickRandom } = require('./rules');
 const { fault } = require('../errors');
 
 const stale = () => fault('STALE_ROUND', '현재 라운드가 아닙니다.');
@@ -49,12 +49,12 @@ function newRound(battle) {
     return new BattleRound({ number: battle.roundNumber, expectedUsers });
 }
 
-function monsterMove(floor, rng) {
-    if (floor % 5 === 0) return pick(actions, rng);
+function chooseMonsterAction(floor, rng) {
+    if (floor % 5 === 0) return pickRandom(actions, rng);
     return 'ATTACK';
 }
 
-function resolve(inputPlayers, inputMonster, choices, monsterAction, rng) {
+function resolveRound(inputPlayers, inputMonster, choices, monsterAction, rng) {
     // 이번 라운드에 바뀌는 체력을 원본과 구분합니다.
     const players = JSON.parse(JSON.stringify(inputPlayers));
     const monster = JSON.parse(JSON.stringify(inputMonster));
@@ -90,10 +90,10 @@ function resolve(inputPlayers, inputMonster, choices, monsterAction, rng) {
         if (player.hp > 0 && monster.hp > 0 && choices[player.userId] === 'ATTACK')
             attack(player, monster, monsterAction);
     }
-    const targets = [];
-    for (const player of players) if (player.hp > 0) targets.push(player);
-    if (monster.hp > 0 && targets.length && monsterAction === 'ATTACK') {
-        const target = pick(targets, rng);
+    const livingPlayers = [];
+    for (const player of players) if (player.hp > 0) livingPlayers.push(player);
+    if (monster.hp > 0 && livingPlayers.length && monsterAction === 'ATTACK') {
+        const target = pickRandom(livingPlayers, rng);
         attack(monster, target, choices[target.userId]);
     }
     let survivors = 0;
@@ -107,4 +107,4 @@ function resolve(inputPlayers, inputMonster, choices, monsterAction, rng) {
     return { players, monster, events, status };
 }
 
-module.exports = { BattleRound, newRound, stale, monsterMove, resolve };
+module.exports = { BattleRound, newRound, stale, chooseMonsterAction, resolveRound };

@@ -13,12 +13,12 @@ const router = express.Router();
 router.use(isLoggedIn);
 
 async function namesFor(gameSession) {
-    const rows = await Profile.findAll({
+    const profiles = await Profile.findAll({
         where: { user_id: gameSession.players.map(player => player.userId) }
     });
 
     const names = {};
-    for (const row of rows) names[row.user_id] = row.nickname;
+    for (const profile of profiles) names[profile.user_id] = profile.nickname;
     return names;
 }
 
@@ -27,7 +27,7 @@ router.get('/:activityId', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await state.inOrder(async () => {
+        const activityDetails = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id, {
                 allowLobbySpectators: true
             });
@@ -35,7 +35,7 @@ router.get('/:activityId', async (req, res, next) => {
             return activityView(gameSession, await namesFor(gameSession));
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: activityDetails });
     } catch (err) {
         next(err);
     }
@@ -46,14 +46,14 @@ router.post('/:activityId/leave', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await state.inOrder(async () => {
+        const leaveResult = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
 
             if (gameSession.status === 'WAITING') throw conflict();
             return leaveActivity(gameSession, req.user.id);
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: leaveResult });
     } catch (err) {
         next(err);
     }
@@ -64,14 +64,14 @@ router.get('/:activityId/players', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await state.inOrder(async () => {
+        const party = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
             if (gameSession.status === 'FINISHED') throw conflict();
 
             return { players: playersView(gameSession, await namesFor(gameSession)) };
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: party });
     } catch (err) {
         next(err);
     }
@@ -82,11 +82,11 @@ router.get('/:activityId/map', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await state.inOrder(async () => {
+        const floorMap = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
             if (!gameSession.floor || gameSession.status === 'FINISHED') throw conflict();
 
-            const rows = await Room.findAll({
+            const rooms = await Room.findAll({
                 where: { activity_id: activityId, floor: gameSession.floor },
                 order: [['room_index', 'ASC']],
                 attributes: ['id', 'room_index']
@@ -95,12 +95,12 @@ router.get('/:activityId/map', async (req, res, next) => {
             return {
                 floor: gameSession.floor,
                 stage: stageOf(gameSession.floor),
-                rooms: rows.map(row => ({ roomId: String(row.id), index: row.room_index })),
+                rooms: rooms.map(room => ({ roomId: String(room.id), index: room.room_index })),
                 selectedRoomId: gameSession.selectedRoomId
             };
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: floorMap });
     } catch (err) {
         next(err);
     }
@@ -113,40 +113,40 @@ router.post('/:activityId/rooms/select', async (req, res, next) => {
         const floor = integer(req.body.floor, 'floor');
         const roomId = id(req.body.roomId, 'roomId');
 
-        const data = await state.inOrder(async () => {
+        const battleStart = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
             const room = await Room.findOne({ where: { id: roomId, activity_id: activityId, floor } });
             const monster = room ? await state.loadMonster(room.monster_id) : null;
             const battle = gameSession.selectRoom(req.user.id, floor, room, monster);
-            const row = await Battle.create({
+            const savedBattle = await Battle.create({
                 activity_id: activityId, room_id: roomId, floor,
                 multiplier_units: battle.multiplierUnits,
                 monster_state: JSON.stringify(battle.monster),
                 player_state: JSON.stringify(battle.players)
             });
-            battle.id = String(row.id);
+            battle.id = String(savedBattle.id);
             gameSession.currentBattleId = battle.id;
             await state.createRound(battle);
             await state.saveActivity(gameSession);
 
-            const result = activitySummary(gameSession);
-            result.battleId = battle.id;
-            result.floor = floor;
-            return result;
+            const summary = activitySummary(gameSession);
+            summary.battleId = battle.id;
+            summary.floor = floor;
+            return summary;
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: battleStart });
     } catch (err) {
         next(err);
     }
 });
 
 async function loadReward(activityId, floor) {
-    const row = await Reward.findOne({ where: { activity_id: activityId, floor } });
-    if (!row) throw conflict();
+    const savedReward = await Reward.findOne({ where: { activity_id: activityId, floor } });
+    if (!savedReward) throw conflict();
     return new RewardOffer({
-        floor, pickCount: row.pick_count, completedAt: row.completed_at,
-        options: state.readState(row.options), selections: state.readState(row.selections)
+        floor, pickCount: savedReward.pick_count, completedAt: savedReward.completed_at,
+        options: state.readState(savedReward.options), selections: state.readState(savedReward.selections)
     });
 }
 
@@ -155,7 +155,7 @@ router.get('/:activityId/rewards', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await state.inOrder(async () => {
+        const rewardOffer = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
             gameSession.requireFloor('REWARD_SELECTION');
 
@@ -171,7 +171,7 @@ router.get('/:activityId/rewards', async (req, res, next) => {
             };
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: rewardOffer });
     } catch (err) {
         next(err);
     }
@@ -183,14 +183,14 @@ router.post('/:activityId/rewards/select', async (req, res, next) => {
         const activityId = id(req.params.activityId, 'activityId');
         const floor = integer(req.body.floor, 'floor');
 
-        const data = await state.inOrder(async () => {
+        const rewardProgress = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
             // 마지막 선택의 응답을 받지 못해 다시 보내도 다음 층은 한 번만 엽니다.
-            const retry = gameSession.status === 'ROOM_SELECTION' && gameSession.floor === floor + 1;
-            if (!retry) gameSession.requireFloor('REWARD_SELECTION', floor);
+            const alreadyAdvanced = gameSession.status === 'ROOM_SELECTION' && gameSession.floor === floor + 1;
+            if (!alreadyAdvanced) gameSession.requireFloor('REWARD_SELECTION', floor);
 
             const reward = await loadReward(activityId, floor);
-            if (retry) {
+            if (alreadyAdvanced) {
                 if (!reward.completedAt || !reward.selections[req.user.id]) throw conflict();
                 reward.select(req.user.id, req.body.choices);
             } else if (gameSession.selectReward(req.user.id, reward, req.body.choices)) {
@@ -202,12 +202,12 @@ router.post('/:activityId/rewards/select', async (req, res, next) => {
                 await state.saveActivity(gameSession);
             }
 
-            const result = { accepted: true, status: gameSession.status, floor: gameSession.floor };
-            if (reward.completedAt) result.stage = stageOf(gameSession.floor);
-            return result;
+            const progress = { accepted: true, status: gameSession.status, floor: gameSession.floor };
+            if (reward.completedAt) progress.stage = stageOf(gameSession.floor);
+            return progress;
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: rewardProgress });
     } catch (err) {
         next(err);
     }

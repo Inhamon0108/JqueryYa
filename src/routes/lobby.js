@@ -28,29 +28,29 @@ router.route('/')
                     ? undefined
                     : string(req.body.name, { key: 'name', min: 1, max: 40 });
 
-            const data = await state.inOrder(async () => {
+            const createdLobby = await state.inOrder(async () => {
                 const profile = await Profile.findOne({ where: { user_id: req.user.id } });
                 const fallback =
                     shortName((profile && profile.nickname) || '플레이어', 36) + '의 방';
                 if (await ActiveMembership.findOne({ where: { user_id: req.user.id } }))
                     throw fault('ALREADY_IN_ACTIVITY', '이미 참가 중인 활동이 있습니다.');
 
-                const row = await Activity.create(
+                const activity = await Activity.create(
                     { host_id: req.user.id, name: name || fallback }
                 );
-                const gameSession = new GameSession(row);
+                const gameSession = new GameSession(activity);
                 try {
-                    await ActiveMembership.create({ activity_id: row.id, user_id: req.user.id });
-                    await addPlayer(row.id, req.user.id, 1);
+                    await ActiveMembership.create({ activity_id: activity.id, user_id: req.user.id });
+                    await addPlayer(activity.id, req.user.id, 1);
                 } catch (err) {
-                    await Activity.destroy({ where: { id: row.id } });
+                    await Activity.destroy({ where: { id: activity.id } });
                     throw err;
                 }
 
                 return activitySummary(gameSession);
             });
 
-            res.status(201).json({ ok: true, data });
+            res.status(201).json({ ok: true, data: createdLobby });
         } catch (err) {
             next(err);
         }
@@ -61,22 +61,22 @@ router.route('/')
             const { page: current, limit, offset } = page(req.query);
 
             const where = { status: 'WAITING', player_count: 1 };
-            const available = await Activity.findAll({ where, attributes: ['id'] });
-            const rows = await Activity.findAll({
+            const availableLobbyIds = await Activity.findAll({ where, attributes: ['id'] });
+            const lobbies = await Activity.findAll({
                 where,
                 order: [['id', 'DESC']],
                 limit,
                 offset
             });
 
-            const items = rows.map(row => ({
-                activityId: String(row.id),
-                name: row.name,
-                hostId: String(row.host_id),
-                playerCount: row.player_count,
+            const items = lobbies.map(lobby => ({
+                activityId: String(lobby.id),
+                name: lobby.name,
+                hostId: String(lobby.host_id),
+                playerCount: lobby.player_count,
                 maxPlayers
             }));
-            res.json({ ok: true, data: { items, page: current, limit, total: available.length } });
+            res.json({ ok: true, data: { items, page: current, limit, total: availableLobbyIds.length } });
         } catch (err) {
             next(err);
         }
@@ -87,7 +87,7 @@ router.post('/:activityId/join', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await state.inOrder(async () => {
+        const joinedLobby = await state.inOrder(async () => {
             const gameSession = await state.loadSession(activityId);
             if (!gameSession) throw fault('NOT_FOUND', '활동을 찾을 수 없습니다.');
 
@@ -106,12 +106,12 @@ router.post('/:activityId/join', async (req, res, next) => {
                 throw err;
             }
 
-            const result = activitySummary(gameSession);
-            result.playerCount = gameSession.playerCount;
-            return result;
+            const summary = activitySummary(gameSession);
+            summary.playerCount = gameSession.playerCount;
+            return summary;
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: joinedLobby });
     } catch (err) {
         next(err);
     }
@@ -121,13 +121,13 @@ router.post('/:activityId/join', async (req, res, next) => {
 router.post('/:activityId/leave', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
-        const data = await state.inOrder(async () => {
+        const leaveResult = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
             if (gameSession.status !== 'WAITING') throw conflict();
             return leaveActivity(gameSession, req.user.id);
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: leaveResult });
     } catch (err) {
         next(err);
     }
@@ -138,21 +138,21 @@ router.post('/:activityId/start', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await state.inOrder(async () => {
+        const startedGame = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
             gameSession.startGame(req.user.id);
             await state.savePlayers(gameSession);
             await state.createRooms(gameSession);
             await state.saveActivity(gameSession);
 
-            const result = activitySummary(gameSession);
-            result.floor = 1;
-            result.stage = 1;
-            result.score = 0;
-            return result;
+            const summary = activitySummary(gameSession);
+            summary.floor = 1;
+            summary.stage = 1;
+            summary.score = 0;
+            return summary;
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: startedGame });
     } catch (err) {
         next(err);
     }

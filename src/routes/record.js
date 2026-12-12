@@ -18,63 +18,63 @@ const recentOrder = [
     ['id', 'DESC']
 ];
 
-async function participants(ids) {
-    if (!ids.length) return {};
+async function loadParticipants(recordIds) {
+    if (!recordIds.length) return {};
 
-    const rows = await RecordPlayer.findAll({
-        where: { record_id: ids },
+    const participants = await RecordPlayer.findAll({
+        where: { record_id: recordIds },
         order: [['join_order', 'ASC']]
     });
 
-    const grouped = {};
-    for (const row of rows) {
-        const key = String(row.record_id);
-        if (!grouped[key]) grouped[key] = [];
-        grouped[key].push({ userId: String(row.user_id), nickname: row.nickname_snapshot });
+    const playersByRecord = {};
+    for (const participant of participants) {
+        const recordId = String(participant.record_id);
+        if (!playersByRecord[recordId]) playersByRecord[recordId] = [];
+        playersByRecord[recordId].push({ userId: String(participant.user_id), nickname: participant.nickname_snapshot });
     }
 
-    return grouped;
+    return playersByRecord;
 }
 
-function summary(row, players) {
+function recordSummary(record, players) {
     return {
-        recordId: String(row.id),
+        recordId: String(record.id),
         participants: players,
-        score: row.cleared_floors,
-        reachedFloor: row.reached_floor,
-        clearedFloors: row.cleared_floors,
-        playedAt: row.played_at.toISOString(),
-        endReason: row.end_reason
+        score: record.cleared_floors,
+        reachedFloor: record.reached_floor,
+        clearedFloors: record.cleared_floors,
+        playedAt: record.played_at.toISOString(),
+        endReason: record.end_reason
     };
 }
 
-// 전체 랭킹에서의 위치를 정한 다음 내 기록만 골라냅니다.
 async function listRecords(paging, userId, ranking) {
     return inOrder(async () => {
         const { page: current, limit, offset } = paging;
-        const options = { order: ranking ? rankingOrder : recentOrder };
+        const recordQuery = { order: ranking ? rankingOrder : recentOrder };
         if (userId) {
-            options.include = [{ model: RecordPlayer, attributes: [], where: { user_id: userId } }];
+            recordQuery.include = [{ model: RecordPlayer, attributes: [], where: { user_id: userId } }];
         }
-        const ids = await Record.findAll({
-            attributes: ['id'], include: options.include
+        const matchingRecords = await Record.findAll({
+            attributes: ['id'], include: recordQuery.include
         });
-        options.limit = limit;
-        options.offset = offset;
-        const rows = await Record.findAll(options);
-        const grouped = await participants(rows.map(row => row.id));
-        const ranks = {};
+        recordQuery.limit = limit;
+        recordQuery.offset = offset;
+        const records = await Record.findAll(recordQuery);
+        const playersByRecord = await loadParticipants(records.map(record => record.id));
+        const rankByRecord = {};
+        // 내 기록만 조회해도 순위는 전체 참가 기록을 기준으로 표시합니다.
         if (ranking && userId) {
-            const all = await Record.findAll({ attributes: ['id'], order: rankingOrder });
-            for (let i = 0; i < all.length; i++) ranks[all[i].id] = i + 1;
+            const rankedRecords = await Record.findAll({ attributes: ['id'], order: rankingOrder });
+            for (let i = 0; i < rankedRecords.length; i++) rankByRecord[rankedRecords[i].id] = i + 1;
         }
         const items = [];
-        for (const row of rows) {
-            const item = summary(row, grouped[row.id] || []);
-            if (ranking) item.rank = userId ? ranks[row.id] : offset + items.length + 1;
-            items.push(item);
+        for (const record of records) {
+            const entry = recordSummary(record, playersByRecord[record.id] || []);
+            if (ranking) entry.rank = userId ? rankByRecord[record.id] : offset + items.length + 1;
+            items.push(entry);
         }
-        return { items, page: current, limit, total: ids.length };
+        return { items, page: current, limit, total: matchingRecords.length };
     });
 }
 
@@ -131,15 +131,15 @@ router.get('/:recordId', async (req, res, next) => {
     try {
         const recordId = id(req.params.recordId, 'recordId');
 
-        const data = await inOrder(async () => {
-            const row = await Record.findOne({ where: { id: recordId } });
-            if (!row) throw fault('NOT_FOUND', '전투기록을 찾을 수 없습니다.');
+        const recordDetails = await inOrder(async () => {
+            const record = await Record.findOne({ where: { id: recordId } });
+            if (!record) throw fault('NOT_FOUND', '전투기록을 찾을 수 없습니다.');
 
-            const grouped = await participants([recordId]);
-            return summary(row, grouped[recordId] || []);
+            const playersByRecord = await loadParticipants([recordId]);
+            return recordSummary(record, playersByRecord[recordId] || []);
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: recordDetails });
     } catch (err) {
         next(err);
     }

@@ -5,30 +5,31 @@ const { Player } = require('./player');
 const { generateRooms } = require('./rules');
 
 // 동시 제출이 들어오면 앞 요청의 저장이 끝난 뒤 다음 요청을 처리합니다.
-let previous = Promise.resolve();
+let previousRequest = Promise.resolve();
 function inOrder(work) {
-    const result = previous.then(work);
-    previous = result.catch(() => {});
-    return result;
+    const currentRequest = previousRequest.then(work);
+    // 실패한 요청에는 오류를 전달하되, 다음 요청까지 거절되지는 않게 합니다.
+    previousRequest = currentRequest.catch(() => {});
+    return currentRequest;
 }
 
 async function loadSession(id) {
-    const row = await Activity.findOne({ where: { id } });
-    if (!row) return null;
-    const rows = await ActivityPlayer.findAll({
+    const activity = await Activity.findOne({ where: { id } });
+    if (!activity) return null;
+    const participants = await ActivityPlayer.findAll({
         where: { activity_id: id },
         order: [['join_order', 'ASC']]
     });
-    const players = rows.map(p => new Player({
-        userId: String(p.user_id),
-        joinOrder: p.join_order,
-        lastSeenAt: p.last_seen_at,
-        stats: p.hp == null ? null : {
-            hp: p.hp, maxHp: p.max_hp, attack: p.attack,
-            defense: p.defense, heal: p.heal, counterChance: p.counter_chance
+    const players = participants.map(participant => new Player({
+        userId: String(participant.user_id),
+        joinOrder: participant.join_order,
+        lastSeenAt: participant.last_seen_at,
+        stats: participant.hp == null ? null : {
+            hp: participant.hp, maxHp: participant.max_hp, attack: participant.attack,
+            defense: participant.defense, heal: participant.heal, counterChance: participant.counter_chance
         }
     }));
-    return new GameSession(row, players);
+    return new GameSession(activity, players);
 }
 
 // 화면은 version이 바뀌었을 때 새 상태를 표시합니다.
@@ -90,11 +91,11 @@ function readState(value) {
 }
 
 async function loadMonster(id) {
-    const row = await Monster.findOne({ where: { id } });
-    if (!row) return null;
+    const monster = await Monster.findOne({ where: { id } });
+    if (!monster) return null;
     return {
-        id: row.id, name: row.name, maxHp: row.max_hp, attack: row.attack,
-        defense: row.defense, heal: row.heal, counterChance: row.counter_chance
+        id: monster.id, name: monster.name, maxHp: monster.max_hp, attack: monster.attack,
+        defense: monster.defense, heal: monster.heal, counterChance: monster.counter_chance
     };
 }
 

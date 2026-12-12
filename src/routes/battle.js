@@ -14,37 +14,37 @@ router.use(isLoggedIn);
 
 // 전투의 활동과 참가 권한을 확인합니다.
 async function loadBattle(battleId, userId) {
-    const row = await Battle.findOne({ where: { id: battleId } });
-    if (!row) throw fault('NOT_FOUND', '전투를 찾을 수 없습니다.');
+    const savedBattle = await Battle.findOne({ where: { id: battleId } });
+    if (!savedBattle) throw fault('NOT_FOUND', '전투를 찾을 수 없습니다.');
 
-    const gameSession = await loadActivity(String(row.activity_id), userId);
+    const gameSession = await loadActivity(String(savedBattle.activity_id), userId);
     const battle = {
-        id: battleId, activityId: gameSession.id, floor: row.floor,
-        multiplierUnits: row.multiplier_units, status: row.status, roundNumber: row.round_number,
-        monster: state.readState(row.monster_state), players: state.readState(row.player_state),
-        endedAt: row.ended_at
+        id: battleId, activityId: gameSession.id, floor: savedBattle.floor,
+        multiplierUnits: savedBattle.multiplier_units, status: savedBattle.status, roundNumber: savedBattle.round_number,
+        monster: state.readState(savedBattle.monster_state), players: state.readState(savedBattle.player_state),
+        endedAt: savedBattle.ended_at
     };
     return { gameSession, battle };
 }
 
 async function loadRound(battleId, number) {
-    const row = await Round.findOne({ where: { battle_id: battleId, round_number: number } });
-    if (!row) return null;
+    const savedRound = await Round.findOne({ where: { battle_id: battleId, round_number: number } });
+    if (!savedRound) return null;
     return new BattleRound({
-        number, expectedUsers: state.readState(row.expected_users),
-        actions: state.readState(row.actions), result: state.readState(row.result),
-        resolvedAt: row.resolved_at
+        number, expectedUsers: state.readState(savedRound.expected_users),
+        actions: state.readState(savedRound.actions), result: state.readState(savedRound.result),
+        resolvedAt: savedRound.resolved_at
     });
 }
 
 // 몬스터 도감 목록
 router.get('/monsters', async (req, res, next) => {
     try {
-        const rows = await Monster.findAll({ order: [['id', 'ASC']], attributes: ['id', 'name'] });
+        const monsters = await Monster.findAll({ order: [['id', 'ASC']], attributes: ['id', 'name'] });
 
         res.json({
             ok: true,
-            data: { items: rows.map(row => ({ monsterId: row.id, name: row.name })) }
+            data: { items: monsters.map(monster => ({ monsterId: monster.id, name: monster.name })) }
         });
     } catch (err) {
         next(err);
@@ -72,14 +72,14 @@ router.get('/active', async (req, res, next) => {
     try {
         const activityId = id(req.query.activityId, 'activityId');
 
-        const data = await state.inOrder(async () => {
+        const activeBattle = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
             return gameSession.status === 'IN_BATTLE'
                 ? { battleId: gameSession.currentBattleId, activityId }
                 : { battleId: null };
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: activeBattle });
     } catch (err) {
         next(err);
     }
@@ -90,13 +90,13 @@ router.get('/:battleId', async (req, res, next) => {
     try {
         const battleId = id(req.params.battleId, 'battleId');
 
-        const data = await state.inOrder(async () => {
+        const battleDetails = await state.inOrder(async () => {
             const { gameSession, battle } = await loadBattle(battleId, req.user.id);
             const round = await loadRound(battleId, battle.roundNumber);
             return battleView(gameSession, battle, round, req.user.id);
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: battleDetails });
     } catch (err) {
         next(err);
     }
@@ -109,15 +109,15 @@ router.post('/:battleId/actions', async (req, res, next) => {
         const roundNumber = integer(req.body.roundNumber, 'roundNumber');
         const action = choice(req.body.action, actions, 'action');
 
-        const data = await state.inOrder(async () => {
+        const actionResult = await state.inOrder(async () => {
             const { gameSession, battle } = await loadBattle(battleId, req.user.id);
             const round = await loadRound(battleId, roundNumber);
-            const turn = gameSession.submitAction(battle, round, req.user.id, action);
-            if (turn.replay) return turn.replay;
-            if (turn.duplicate) return actionView(gameSession, battle, round, turn);
+            const submission = gameSession.submitAction(battle, round, req.user.id, action);
+            if (submission.replay) return submission.replay;
+            if (submission.duplicate) return actionView(gameSession, battle, round, submission);
 
-            // 전원 제출 전에는 행동만 기록합니다.
-            if (turn.outcome) {
+            // 모든 참가자가 같은 체력 기준으로 행동하도록 전원 제출 후에만 판정을 저장합니다.
+            if (submission.outcome) {
                 if (battle.status === 'LOST') await recordFinished(gameSession);
                 await state.savePlayers(gameSession);
                 await Battle.update({
@@ -126,25 +126,25 @@ router.post('/:battleId/actions', async (req, res, next) => {
                     status: battle.status, round_number: battle.roundNumber, ended_at: battle.endedAt
                 }, { where: { id: battleId } });
                 if (battle.status === 'ACTIVE') await state.createRound(battle);
-                if (turn.reward) {
+                if (submission.reward) {
                     await Reward.create({
                         activity_id: gameSession.id, floor: gameSession.floor,
-                        pick_count: turn.reward.pickCount,
-                        options: JSON.stringify(turn.reward.options), selections: '{}'
+                        pick_count: submission.reward.pickCount,
+                        options: JSON.stringify(submission.reward.options), selections: '{}'
                     });
                 }
             }
-            const result = actionView(gameSession, battle, round, turn);
+            const response = actionView(gameSession, battle, round, submission);
             await Round.update({
                 actions: JSON.stringify(round.actions),
-                result: round.resolvedAt ? JSON.stringify(result) : null,
+                result: round.resolvedAt ? JSON.stringify(response) : null,
                 resolved_at: round.resolvedAt
             }, { where: { battle_id: battleId, round_number: roundNumber } });
             await state.saveActivity(gameSession);
-            return result;
+            return response;
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: actionResult });
     } catch (err) {
         next(err);
     }
@@ -156,7 +156,7 @@ router.get('/:battleId/rounds/:roundNumber', async (req, res, next) => {
         const battleId = id(req.params.battleId, 'battleId');
         const roundNumber = integer(req.params.roundNumber, 'roundNumber');
 
-        const data = await state.inOrder(async () => {
+        const roundResult = await state.inOrder(async () => {
             await loadBattle(battleId, req.user.id);
             const round = await loadRound(battleId, roundNumber);
             if (!round) throw fault('NOT_FOUND', '라운드를 찾을 수 없습니다.');
@@ -165,7 +165,7 @@ router.get('/:battleId/rounds/:roundNumber', async (req, res, next) => {
             return round.result;
         });
 
-        res.json({ ok: true, data });
+        res.json({ ok: true, data: roundResult });
     } catch (err) {
         next(err);
     }

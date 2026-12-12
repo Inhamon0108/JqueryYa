@@ -71,7 +71,7 @@ async function removeDatabase() {
     }
 }
 
-function data(response) {
+function responseData(response) {
     assert.equal(response.body.ok, true);
     return response.body.data;
 }
@@ -88,13 +88,13 @@ const nextCode = () => String(++kakaoId);
 async function login(code = nextCode()) {
     const agent = request.agent(testApp);
     await agent.post('/login').send({ id: code }).expect(200);
-    const me = data(await agent.get('/api/auth/me').expect(200));
+    const me = responseData(await agent.get('/api/auth/me').expect(200));
     return { agent, id: me.userId };
 }
 
 async function waitingRoom(withGuest = false) {
     const host = await login();
-    const { activityId } = data(await post('/lobbies', host).expect(201));
+    const { activityId } = responseData(await post('/lobbies', host).expect(201));
     const lobby = '/lobbies/' + activityId;
     const activity = '/activities/' + activityId;
     const game = { host, activityId, lobby, activity };
@@ -114,14 +114,14 @@ async function exploration(withGuest = false) {
 }
 
 async function roomInput(game) {
-    const { floor, rooms } = data(await get(game.activity + '/map', game.host).expect(200));
+    const { floor, rooms } = responseData(await get(game.activity + '/map', game.host).expect(200));
     return { floor, roomId: rooms[0].roomId };
 }
 
 async function battle(withGuest = false) {
     const game = await exploration(withGuest);
     const input = await roomInput(game);
-    const { battleId } = data(
+    const { battleId } = responseData(
         await post(game.activity + '/rooms/select', game.host, input).expect(200)
     );
     game.battleId = battleId;
@@ -149,23 +149,23 @@ async function easyBattle(withGuest = false) {
 
 async function wonBattle(withGuest = false) {
     const game = await easyBattle(withGuest);
-    const input = { roundNumber: 1, action: 'ATTACK' };
+    const attack = { roundNumber: 1, action: 'ATTACK' };
     const actions = game.battle + '/actions';
-    let result = data(await post(actions, game.host, input).expect(200));
-    if (game.guest) result = data(await post(actions, game.guest, input).expect(200));
-    assert.equal(result.battleStatus, 'WON');
+    let roundResult = responseData(await post(actions, game.host, attack).expect(200));
+    if (game.guest) roundResult = responseData(await post(actions, game.guest, attack).expect(200));
+    assert.equal(roundResult.battleStatus, 'WON');
     return game;
 }
 
 async function finishedGame(withGuest = false) {
     const game = await exploration(withGuest);
-    const { recordId } = data(await post(game.activity + '/leave', game.host).expect(200));
+    const { recordId } = responseData(await post(game.activity + '/leave', game.host).expect(200));
     game.recordId = recordId;
     return game;
 }
 
 module.exports = {
-    app, models, prepareDatabase, removeDatabase, data, get, post,
+    app, models, prepareDatabase, removeDatabase, responseData, get, post,
     kakaoStart, callback, loginState, nextCode, login,
     waitingRoom, exploration, roomInput, battle, setMonster, easyBattle, wonBattle, finishedGame
 };

@@ -23,8 +23,8 @@ class PlayerStats {
     reward(options) {
         const stats = new PlayerStats(this);
         for (const option of options) {
-            const field = rewards[option.code][0];
-            stats[field] += option.amount;
+            const { stat } = rewards[option.code];
+            stats[stat] += option.amount;
         }
         stats.counterChance = Math.min(100, stats.counterChance);
         return stats;
@@ -46,10 +46,10 @@ class Player {
     }
 
     snapshot() {
-        const data = { userId: this.userId, alive: Boolean(this.stats && this.stats.hp > 0) };
+        const snapshot = { userId: this.userId, alive: Boolean(this.stats && this.stats.hp > 0) };
         for (const key of ['hp', 'maxHp', 'attack', 'defense', 'heal', 'counterChance'])
-            data[key] = this.stats ? this.stats[key] : null;
-        return data;
+            snapshot[key] = this.stats ? this.stats[key] : null;
+        return snapshot;
     }
 }
 
@@ -64,18 +64,18 @@ class RewardOffer {
     }
 
     static generate(floor, rng) {
-        const special = floor % 5 === 0;
+        const isSpecialFloor = floor % 5 === 0;
         const remaining = Object.keys(rewards);
         const options = [];
         for (let i = 0; i < 3; i++) {
-            // 뽑은 항목을 마지막 항목과 바꾸고 다음 추첨에서 제외합니다.
+            // 같은 보상이 두 번 나오지 않도록 뽑은 자리를 남은 후보 중 마지막 항목으로 채웁니다.
             const end = remaining.length - 1 - i;
             const index = Math.floor(rng() * (end + 1));
             const code = remaining[index];
             remaining[index] = remaining[end];
-            options.push({ code, amount: rewards[code][1] * (special ? 2 : 1) });
+            options.push({ code, amount: rewards[code].baseAmount * (isSpecialFloor ? 2 : 1) });
         }
-        return new RewardOffer({ floor, options, pickCount: special ? 2 : 1 });
+        return new RewardOffer({ floor, options, pickCount: isSpecialFloor ? 2 : 1 });
     }
 
     select(userId, choices) {

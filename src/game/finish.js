@@ -12,8 +12,9 @@ async function recordFinished(gameSession) {
     const profiles = await Profile.findAll({
         where: { user_id: gameSession.players.map(player => player.userId) }
     });
-    const names = {};
-    for (const row of profiles) names[row.user_id] = row.nickname;
+    // 닉네임을 바꿔도 지난 전적에는 당시 이름이 남아야 합니다.
+    const nicknames = {};
+    for (const profile of profiles) nicknames[profile.user_id] = profile.nickname;
     const record = await Record.create({
         activity_id: gameSession.id,
         score_units: gameSession.clearedFloors,
@@ -27,7 +28,7 @@ async function recordFinished(gameSession) {
             await RecordPlayer.create({
                 record_id: record.id,
                 user_id: player.userId,
-                nickname_snapshot: names[player.userId] || player.userId,
+                nickname_snapshot: nicknames[player.userId] || player.userId,
                 join_order: player.joinOrder
             });
         }
