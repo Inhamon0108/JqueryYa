@@ -1,7 +1,6 @@
 const { GameSession } = require('./game-session');
-const { Player } = require('./player');
+const { Player, RewardOffer } = require('./player');
 const { Battle, Round } = require('./battle');
-const RewardOffer = require('./reward-offer');
 
 // SQL 컬럼명과 숫자 ID의 문자열 변환은 이 모듈에서 처리합니다.
 const activityFields = {
@@ -64,6 +63,12 @@ function sessionFrom(row, players = []) {
     );
 }
 
+// 새 DB는 TEXT에 JSON 문자열을 저장합니다. 기존 JSON 컬럼은 객체로 조회될 수 있습니다.
+function readState(value) {
+    if (typeof value === 'string') return JSON.parse(value);
+    return value;
+}
+
 const battleFrom = row =>
     row
         ? new Battle({
@@ -74,8 +79,8 @@ const battleFrom = row =>
               multiplierUnits: row.multiplier_units,
               status: row.status,
               roundNumber: row.round_number,
-              monster: row.monster_state,
-              players: row.player_state,
+              monster: readState(row.monster_state),
+              players: readState(row.player_state),
               endedAt: row.ended_at
           })
         : null;
@@ -84,9 +89,9 @@ const roundFrom = row =>
     row
         ? new Round({
               number: row.round_number,
-              expectedUsers: row.expected_users,
-              actions: row.actions,
-              result: row.result,
+              expectedUsers: readState(row.expected_users),
+              actions: readState(row.actions),
+              result: readState(row.result),
               resolvedAt: row.resolved_at
           })
         : null;
@@ -96,8 +101,8 @@ const rewardFrom = row =>
         ? new RewardOffer({
               floor: row.floor,
               pickCount: row.pick_count,
-              options: row.options,
-              selections: row.selections,
+              options: readState(row.options),
+              selections: readState(row.selections),
               completedAt: row.completed_at
           })
         : null;
@@ -129,6 +134,7 @@ const activityTo = data => toRow(data, activityFields);
 const statsTo = data => toRow(data, statsFields);
 
 module.exports = {
+    readState,
     sessionFrom,
     battleFrom,
     roundFrom,

@@ -9,7 +9,6 @@ module.exports = class Battle extends Sequelize.Model {
                 activity_id: {
                     type: Sequelize.BIGINT.UNSIGNED,
                     allowNull: false,
-                    primaryKey: false,
                     references: { model: 'activities', key: 'id' },
                     onDelete: 'CASCADE'
                 },
@@ -36,8 +35,8 @@ module.exports = class Battle extends Sequelize.Model {
                     allowNull: false,
                     defaultValue: 1
                 },
-                monster_state: Sequelize.JSON,
-                player_state: Sequelize.JSON,
+                monster_state: Sequelize.TEXT,
+                player_state: Sequelize.TEXT,
                 created_at: {
                     type: Sequelize.DATE(3),
                     allowNull: false,

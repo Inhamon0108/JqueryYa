@@ -1,5 +1,4 @@
-const { stageOf } = require('./difficulty');
-const { actions } = require('./rules');
+const { stageOf, actions } = require('./rules');
 
 const activitySummary = gameSession => ({
     activityId: gameSession.id,
@@ -7,7 +6,7 @@ const activitySummary = gameSession => ({
     hostId: gameSession.hostId
 });
 
-// 공개 DTO를 명시해 DB 컬럼과 미선택 방의 내용을 응답에서 숨깁니다.
+// 화면에 필요한 참가자 정보만 돌려줍니다.
 function playersView(gameSession, names) {
     return gameSession.players.map(player => {
         const data = gameSession.status === 'FINISHED' ? { userId: player.userId } : player.snapshot();
@@ -54,7 +53,7 @@ function battleView(gameSession, battle, round, userId) {
         myAction: round.actions[userId] || null,
         availableActions:
             battle.status === 'ACTIVE' &&
-            round.expectedUsers.includes(userId) &&
+            round.canAct(userId) &&
             !round.actions[userId]
                 ? actions
                 : [],

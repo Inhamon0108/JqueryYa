@@ -4,16 +4,16 @@
   "private": true,
   "scripts": {
     "start": "node src/server.js",
-    "test": "mocha --fail-zero --timeout 15000 \"test/*.js\"",
+    "test": "mocha --fail-zero --timeout 15000 test/api.js test/unit.js",
     "test-api": "mocha --fail-zero --timeout 15000 test/api.js",
     "test-unit": "mocha --fail-zero --timeout 15000 test/unit.js",
     "test-core": "npm run test-api -- -f \"핵심 API\"",
     "test-core:battle": "npm run test-api -- -f \"핵심 API 전투 행동 제출\"",
     "test-core:room": "npm run test-api -- -f \"핵심 API 방 선택\"",
     "test-core:reward": "npm run test-api -- -f \"핵심 API 보상 선택\"",
-    "db:init": "node src/models/setup/init-db.js",
-    "db:migrate": "node src/models/setup/migrate-db.js",
-    "db:seed": "node src/models/setup/seed-db.js"
+    "db:init": "node src/models/setup.js init",
+    "db:migrate": "node src/models/setup.js migrate",
+    "db:seed": "node src/models/setup.js seed"
   },
   "dependencies": {
     "axios": "^1.22.0",
@@ -31,5 +31,5 @@
     "mocha": "11.8.0",
     "supertest": "7.3.2"
   },
-  "main": "app.js"
+  "main": "src/app.js"
 }

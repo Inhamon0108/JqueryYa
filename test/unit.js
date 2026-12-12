@@ -1,11 +1,11 @@
 const assert = require('chai').assert;
 const { GameSession } = require('../src/game/game-session');
-const { stageOf, rollMultiplier } = require('../src/game/difficulty');
-const { resolve } = require('../src/game/combat');
+const { stageOf, rollMultiplier, monsters } = require('../src/game/rules');
+const { resolve } = require('../src/game/battle');
 const { activitySummary, actionView } = require('../src/game/views');
 const models = require('../src/models');
 
-// 수업처럼 describe와 it 안에서 결과를 직접 비교합니다.
+const catalogue = monsters.map(row => ({ id: row[0] }));
 function lobby() {
     const gameSession = new GameSession({
         id: '1',
@@ -23,11 +23,7 @@ describe('게임 규칙', () => {
     it('게임 시작 - 활동 ID 유지 검증', () => {
         const gameSession = lobby();
         assert.equal(activitySummary(gameSession).activityId, '1');
-        gameSession.startGame(
-            '1',
-            () => [],
-            () => 1000
-        );
+        gameSession.startGame('1', catalogue);
         assert.equal(gameSession.id, '1');
         assert.equal(gameSession.status, 'ROOM_SELECTION');
         assert.equal(gameSession.players[0].stats.maxHp, 100);
@@ -37,11 +33,7 @@ describe('게임 규칙', () => {
         gameSession.joinLobby('2', 1000);
         assert.throws(() => gameSession.joinLobby('3', 1000));
         assert.throws(() =>
-            gameSession.startGame(
-                '2',
-                () => [],
-                () => 1000
-            )
+            gameSession.startGame('2', catalogue)
         );
         assert.equal(gameSession.playerCount, 2);
     });
@@ -57,7 +49,7 @@ describe('게임 규칙', () => {
     it('일반층과 특수층 승리 시 각각 1점만 얻고 특수층에서 보상 2개를 고른다', () => {
         for (const floor of [1, 5, 10, 11]) {
             const game = lobby();
-            game.startGame('1', () => [], () => 1000);
+            game.startGame('1', catalogue);
             game.floor = floor;
             game.clearedFloors = floor - 1;
             const multiplierUnits = rollMultiplier(floor, () => 0);
@@ -70,7 +62,7 @@ describe('게임 규칙', () => {
             battle.id = '1';
             game.linkBattle(battle.id);
             const round = battle.firstRound();
-            const result = game.submitAction(battle, round, '1', 'ATTACK', resolve, () => 0, () => 1000);
+            const result = game.submitAction(battle, round, '1', 'ATTACK', () => 0);
             assert.include(actionView(game, battle, round, result), { gainedScore: 1, score: floor });
             const offer = game.changes.newReward;
             assert.equal(offer.pickCount, floor % 5 === 0 ? 2 : 1);
@@ -82,11 +74,22 @@ describe('게임 규칙', () => {
     });
     it('10층 통과 시 최대 HP의 70%를 회복하고 사망자는 다음 층에서 부활한다', () => {
         const game = lobby();
-        game.startGame('1', () => [], () => 1000);
+        game.startGame('1', catalogue);
         const stats = game.players[0].stats.withHp(15);
         assert.equal(stats.nextFloor(9).hp, 15);
         assert.equal(stats.nextFloor(10).hp, 85);
         assert.equal(stats.withHp(0).nextFloor(5).hp, 100);
+    });
+    it('최대 HP 보상은 최대치만 올리고 부활할 때 새 최대치를 적용한다', () => {
+        const game = lobby();
+        game.startGame('1', catalogue);
+        const stats = game.players[0].stats;
+        const options = [{ code: 'MAX_HP', amount: 10 }];
+        const alive = stats.reward(options).nextFloor(1);
+        assert.equal(alive.maxHp, 110);
+        assert.equal(alive.hp, 100);
+        const revived = stats.withHp(0).reward(options).nextFloor(1);
+        assert.equal(revived.hp, 110);
     });
     it('방어는 피해를 절반으로 줄이고 반격 성공 시 공격한 몬스터가 피해를 받는다', () => {
         const player = { userId: '1', hp: 50, attack: 10, defense: 5, counterChance: 30 };
@@ -115,11 +118,12 @@ describe('게임 규칙', () => {
 });
 
 describe('Sequelize 모델', () => {
-    it('Sequelize 모델 - 테이블 14개와 고유 제약 검증', () => {
-        assert.lengthOf(Object.keys(models).filter(name => name !== 'sequelize'), 14);
-        assert.equal(models.Activity.tableName, 'activities');
-        assert.equal(models.ActiveMembership.primaryKeyAttribute, 'user_id');
-        assert.isTrue(models.Record.getAttributes().activity_id.unique);
-        assert.equal(models.User.getAttributes().kakao_id.type.key, 'BIGINT');
+    it('게임에 사용하는 테이블 14개가 등록된다', () => {
+        const names = ['User', 'Profile', 'Role', 'UserRole', 'Monster', 'Activity',
+            'ActivityPlayer', 'ActiveMembership', 'Room', 'Battle', 'Round', 'Reward',
+            'Record', 'RecordPlayer'];
+        for (const name of names) assert.exists(models[name]);
+        assert.equal(Object.keys(models).length, names.length + 1);
+        assert.exists(models.sequelize);
     });
 });

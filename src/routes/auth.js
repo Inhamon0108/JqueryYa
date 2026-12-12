@@ -3,10 +3,10 @@ const passport = require('passport');
 const { rateLimit } = require('express-rate-limit');
 const { Profile, ActiveMembership } = require('../models');
 const { isLoggedIn, loadActivity } = require('./helpers');
-const { string } = require('../utils/validate');
-const { fault } = require('../utils/fault');
+const { string } = require('../validate');
+const { fault } = require('../errors');
 const { leaveActivity } = require('../game/finish');
-const inOrder = require('../game/order');
+const { inOrder } = require('../game/state');
 const router = express.Router();
 const limited = rateLimit({
     windowMs: 15 * 60000,
@@ -43,8 +43,8 @@ router.get('/kakao/callback', limited, configured, (req, res, next) => {
 
 router.get('/me', isLoggedIn, async (req, res, next) => {
     try {
-        const profile = await Profile.findByPk(req.user.id);
-        const membership = await ActiveMembership.findByPk(req.user.id);
+        const profile = await Profile.findOne({ where: { user_id: req.user.id } });
+        const membership = await ActiveMembership.findOne({ where: { user_id: req.user.id } });
         res.json({ ok: true, data: {
             userId: req.user.id,
             nickname: profile.nickname,
@@ -69,7 +69,7 @@ router.post('/update', isLoggedIn, async (req, res, next) => {
 router.post('/logout', isLoggedIn, async (req, res, next) => {
     try {
         await inOrder(async () => {
-            const membership = await ActiveMembership.findByPk(req.user.id);
+            const membership = await ActiveMembership.findOne({ where: { user_id: req.user.id } });
             if (membership) {
                 const game = await loadActivity(String(membership.activity_id), req.user.id);
                 if (game.status !== 'FINISHED') await leaveActivity(game, req.user.id);

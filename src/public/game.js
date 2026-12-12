@@ -15,7 +15,8 @@ const prefixes = { all: '/records', me: '/records/me', rankings: '/records/ranki
 let activityId, version = -1, poll, generation = 0, busy = false, screen = 'play';
 let currentUserId = null;
 let lastSignature = '', renderedPhase = '', recordMode = 'me', recordPage = 1;
-const selected = [];
+const selected = new Set();
+let rewardFloor = 0;
 
 // 화면은 서버가 확인한 계정 정보를 표시합니다.
 function showAccount(account) {
@@ -87,7 +88,8 @@ function selectActivity(id) {
     activityId = id;
     version = -1;
     renderedPhase = '';
-    selected.length = 0;
+    selected.clear();
+    rewardFloor = 0;
     clearView();
 }
 
@@ -114,7 +116,7 @@ function pause() {
 
 // 화면을 전환하면 이전 폴링 응답을 버려 새 화면을 덮지 않게 합니다.
 async function loop() {
-    if (!currentUserId || !['play', 'records'].includes(screen)) return;
+    if (!currentUserId) return;
     const serial = ++generation;
     clearTimeout(poll);
 
@@ -131,7 +133,7 @@ async function loop() {
         else await lobbies(serial);
     } catch (err) {
         if (serial !== generation) return;
-        if (activityId && [403, 404, 410].includes(err.status)) {
+        if (activityId && (err.status === 403 || err.status === 404 || err.status === 410)) {
             selectActivity(null);
             notice(err.message, true);
             loop();
@@ -226,7 +228,7 @@ async function activity(serial) {
     let data, battle, log;
     if (state.status === 'ROOM_SELECTION') data = await request(path + '/map');
     if (state.status === 'REWARD_SELECTION') data = await request(path + '/rewards');
-    if (['IN_BATTLE', 'REWARD_SELECTION'].includes(state.status)) {
+    if (state.status === 'IN_BATTLE' || state.status === 'REWARD_SELECTION') {
         battle = await request('/battles/' + state.currentBattleId);
         const last = battle.status === 'ACTIVE' ? battle.roundNumber - 1 : battle.roundNumber;
         if (last) log = await request('/battles/' + state.currentBattleId + '/rounds/' + last);
@@ -249,7 +251,11 @@ async function activity(serial) {
             button('내 전투기록', () => showRecords('me'), true)]);
     } else {
         const lobbyPath = '/lobbies/' + activityId;
-        append(controls, [button('나가기', () => command(async () => {
+        let leaveLabel = '탐험 종료';
+        if (state.status === 'WAITING') leaveLabel = host ? '대기방 취소' : '대기방 나가기';
+        append(controls, [button(leaveLabel, () => command(async () => {
+            if (state.status !== 'WAITING' && state.players.length > 1 &&
+                !confirm('탐험을 종료하면 동료의 탐험도 함께 끝납니다. 종료할까요?')) return;
             const leavePath = state.status === 'WAITING' ? lobbyPath : path;
             const result = await request(leavePath + '/leave', {});
             if (result.result !== 'FINISHED') selectActivity(null);
@@ -269,7 +275,6 @@ async function activity(serial) {
 }
 
 function rooms(path, data, host) {
-    selected.length = 0;
     const panel = node('section', undefined, 'panel');
     const choices = node('div', undefined, 'actions');
     append(panel, [node('h2', host ? '다음 탐험 방 선택' : '방장의 선택을 기다리는 중')]);
@@ -289,14 +294,17 @@ function rooms(path, data, host) {
 function battleActions(battle) {
     const panel = node('section', undefined, 'panel');
     append(panel, [node('h2', '라운드 ' + battle.roundNumber)]);
-    append(panel, [node('p', battle.myAction ? labels[battle.myAction] + ' 제출 완료 · 대기 중' :
-        '행동 제출 ' + battle.submittedCount + '/' + battle.requiredCount)]);
+    let message = '행동 제출 ' + battle.submittedCount + '/' + battle.requiredCount;
+    if (battle.myAction) message = labels[battle.myAction] + ' 제출 완료 · 대기 중';
+    else if (battle.availableActions.length === 0)
+        message = '쓰러졌습니다. 동료가 승리하면 보상을 선택한 뒤 다음 층에서 부활합니다.';
+    append(panel, [node('p', message)]);
     const list = node('div', undefined, 'actions');
 
     for (const action of ['ATTACK', 'DEFEND', 'COUNTER', 'HEAL']) {
         const control = button(labels[action], () => command(() =>
             request('/battles/' + battle.battleId + '/actions', { roundNumber: battle.roundNumber, action })));
-        control.disabled = !battle.availableActions.includes(action);
+        control.disabled = battle.availableActions.length === 0;
         append(list, [control]);
     }
     append(panel, [list]);
@@ -305,23 +313,31 @@ function battleActions(battle) {
 
 // 필요한 개수를 선택했을 때만 개인 보상 제출을 활성화합니다.
 function reward(path, data) {
+    if (rewardFloor !== data.floor) {
+        selected.clear();
+        rewardFloor = data.floor;
+    }
     const panel = node('section', undefined, 'panel');
     append(panel, [node('h2', '보상 ' + data.pickCount + '개 선택'),
         node('p', '선택 완료 ' + data.submittedCount + '/' + data.requiredCount, 'muted')]);
-    const save = button('보상 제출', () => command(() =>
-        request(path + '/rewards/select', { floor: data.floor, choices: selected.slice() })));
-    const update = () => { save.disabled = Boolean(data.mySelection) || selected.length !== data.pickCount; };
+    const save = button('보상 제출', () => command(async () => {
+        const codes = [];
+        for (const code of selected) codes.push(code);
+        await request(path + '/rewards/select', { floor: data.floor, choices: codes });
+    }));
+    const update = () => { save.disabled = Boolean(data.mySelection) || selected.size !== data.pickCount; };
 
     for (const item of data.options) {
         const label = node('label', undefined, 'choice');
         const input = node('input');
         input.type = 'checkbox';
-        input.checked = (data.mySelection || selected.slice()).includes(item.code);
+        input.checked = selected.has(item.code);
+        if (data.mySelection)
+            input.checked = item.code === data.mySelection[0] || item.code === data.mySelection[1];
         input.disabled = Boolean(data.mySelection);
         input.addEventListener('change', () => {
-            const index = selected.indexOf(item.code);
-            if (input.checked && index < 0) selected.push(item.code);
-            if (!input.checked && index >= 0) selected.splice(index, 1);
+            if (input.checked) selected.add(item.code);
+            else selected.delete(item.code);
             update();
         });
         append(label, [input, node('span', statLabels[item.code] + ' +' + item.amount)]);
@@ -371,8 +387,8 @@ async function records(serial) {
         append(panel, [card]);
     }
     if (!data.items.length) append(panel, [node('p', '전투기록이 없습니다.', 'muted')]);
-    const previous = button('이전', () => { recordPage--; loop(); }, true);
-    const next = button('다음', () => { recordPage++; loop(); }, true);
+    const previous = button('이전', () => { recordPage = data.page - 1; loop(); }, true);
+    const next = button('다음', () => { recordPage = data.page + 1; loop(); }, true);
     previous.disabled = data.page <= 1;
     next.disabled = data.page * data.limit >= data.total;
     append(panel, [previous, next]);
@@ -388,6 +404,8 @@ $('#rename').addEventListener('click', () => command(async () => {
 
 // 로그아웃은 서버에서 활동 이탈과 세션 폐기가 끝난 뒤 화면에 반영합니다.
 $('#logout').addEventListener('click', () => command(async () => {
+    if (activityId && renderedPhase !== 'FINISHED' &&
+        !confirm('로그아웃하면 대기방에서 나가거나 파티의 탐험이 종료됩니다. 계속할까요?')) return;
     await request('/auth/logout', {});
     showAccount(null);
     selectActivity(null);
@@ -403,7 +421,7 @@ const messages = {
 };
 const page = new URL(location.href);
 const login = page.searchParams.get('login');
-if (Object.keys(messages).includes(login)) {
+if (typeof messages[login] === 'string') {
     page.searchParams.delete('login');
     history.replaceState(null, '', page.pathname + page.search + page.hash);
     notice(messages[login], login !== 'cancelled');

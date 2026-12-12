@@ -16,9 +16,9 @@ module.exports = class Round extends Sequelize.Model {
                     type: Sequelize.INTEGER.UNSIGNED, allowNull: false, defaultValue: 0,
                     primaryKey: true
                 },
-                expected_users: { type: Sequelize.JSON, allowNull: false },
-                actions: { type: Sequelize.JSON, allowNull: false },
-                result: Sequelize.JSON,
+                expected_users: { type: Sequelize.TEXT, allowNull: false },
+                actions: { type: Sequelize.TEXT, allowNull: false },
+                result: Sequelize.TEXT,
                 resolved_at: Sequelize.DATE(3)
             },
             {
@@ -28,8 +28,7 @@ module.exports = class Round extends Sequelize.Model {
                 timestamps: false,
                 engine: 'InnoDB',
                 charset: 'utf8mb4',
-                collate: 'utf8mb4_unicode_ci',
-                indexes: []
+                collate: 'utf8mb4_unicode_ci'
             }
         );
     }

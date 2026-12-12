@@ -1,13 +1,11 @@
-const inOrder = require('../game/order');
 const express = require('express');
 const { Monster, Battle, Round } = require('../models');
 const { isLoggedIn, loadActivity } = require('./helpers');
-const { id, integer, choice, string } = require('../utils/validate');
-const { fault } = require('../utils/fault');
+const { id, integer, choice, string } = require('../validate');
+const { fault } = require('../errors');
 const { actions } = require('../game/rules');
 const { monsterFrom, battleFrom, roundFrom } = require('../game/mappers');
 const { battleView, actionView } = require('../game/views');
-const { resolve } = require('../game/combat');
 const { recordFinished } = require('../game/finish');
 const state = require('../game/state');
 
@@ -16,14 +14,11 @@ router.use(isLoggedIn);
 
 // 전투의 활동과 참가 권한을 확인합니다.
 async function loadBattle(battleId, userId) {
-    const row = await Battle.findByPk(battleId, { attributes: ['activity_id'] });
+    const row = await Battle.findOne({ where: { id: battleId } });
     if (!row) throw fault('NOT_FOUND', '전투를 찾을 수 없습니다.');
 
     const gameSession = await loadActivity(String(row.activity_id), userId);
-    const battle = battleFrom(
-        await Battle.findOne({ where: { id: battleId, activity_id: gameSession.id } })
-    );
-    if (!battle) throw fault('NOT_FOUND', '전투를 찾을 수 없습니다.');
+    const battle = battleFrom(row);
     return { gameSession, battle };
 }
 
@@ -46,7 +41,7 @@ router.get('/monsters/:monsterId', async (req, res, next) => {
     try {
         const monsterId = string(req.params.monsterId, { key: 'monsterId', min: 1, max: 20 });
 
-        const monster = monsterFrom(await Monster.findByPk(monsterId));
+        const monster = monsterFrom(await Monster.findOne({ where: { id: monsterId } }));
         if (!monster) throw fault('NOT_FOUND', '몬스터를 찾을 수 없습니다.');
 
         monster.monsterId = monster.id;
@@ -62,7 +57,7 @@ router.get('/active', async (req, res, next) => {
     try {
         const activityId = id(req.query.activityId, 'activityId');
 
-        const data = await inOrder(async () => {
+        const data = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
             return gameSession.status === 'IN_BATTLE'
                 ? { battleId: gameSession.currentBattleId, activityId }
@@ -80,7 +75,7 @@ router.get('/:battleId', async (req, res, next) => {
     try {
         const battleId = id(req.params.battleId, 'battleId');
 
-        const data = await inOrder(async () => {
+        const data = await state.inOrder(async () => {
             const { gameSession, battle } = await loadBattle(battleId, req.user.id);
             const round = roundFrom(
                 await Round.findOne({
@@ -104,7 +99,7 @@ router.post('/:battleId/actions', async (req, res, next) => {
         const roundNumber = integer(req.body.roundNumber, 'roundNumber');
         const action = choice(req.body.action, actions, 'action');
 
-        const data = await inOrder(async () => {
+        const data = await state.inOrder(async () => {
             const { gameSession, battle } = await loadBattle(battleId, req.user.id);
             const round = roundFrom(
                 await Round.findOne({
@@ -112,15 +107,7 @@ router.post('/:battleId/actions', async (req, res, next) => {
                 })
             );
 
-            const transition = gameSession.submitAction(
-                battle,
-                round,
-                req.user.id,
-                action,
-                resolve,
-                Math.random,
-                Date.now
-            );
+            const transition = gameSession.submitAction(battle, round, req.user.id, action);
             if (transition.replay) return transition.replay;
 
             await recordFinished(gameSession);
@@ -144,7 +131,7 @@ router.get('/:battleId/rounds/:roundNumber', async (req, res, next) => {
         const battleId = id(req.params.battleId, 'battleId');
         const roundNumber = integer(req.params.roundNumber, 'roundNumber');
 
-        const data = await inOrder(async () => {
+        const data = await state.inOrder(async () => {
             await loadBattle(battleId, req.user.id);
             const round = await Round.findOne({
                 where: { battle_id: battleId, round_number: roundNumber }
@@ -152,7 +139,7 @@ router.get('/:battleId/rounds/:roundNumber', async (req, res, next) => {
             if (!round) throw fault('NOT_FOUND', '라운드를 찾을 수 없습니다.');
             if (!round.resolved_at) throw fault('ROUND_PENDING', '라운드 처리 대기 중입니다.');
 
-            return round.result;
+            return roundFrom(round).result;
         });
 
         res.json({ ok: true, data });

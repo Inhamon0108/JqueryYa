@@ -15,33 +15,30 @@ process.env.COOKIE_SECRET = 'class-test-signing-secret-at-least-32-characters';
 process.env.KAKAO_REST_API_KEY = 'class-test-key';
 process.env.KAKAO_REDIRECT_URI = 'http://127.0.0.1:3200/api/auth/kakao/callback';
 
-const app = require('../../src/app');
-const models = require('../../src/models');
-const { connect, database } = require('../../src/models/database');
-const { kakao, findUser } = require('../../src/passport/kakao');
-const migrateDatabase = require('../../src/models/setup/migrate-db');
-const seedDatabase = require('../../src/models/setup/seed-db');
+const app = require('../src/app');
+const models = require('../src/models');
+const { connect, database } = require('../src/models/database');
+const { findUser } = require('../src/passport/kakao');
+const { migrate, seed } = require('../src/models/setup');
+const session = require('../src/passport');
+const express = require('express');
 
-// 테스트에서만 로그인 성공을 재현합니다. 실제 인가 URL과 잘못된 state는 별도로 확인합니다.
-const testKakao = {
-    async authenticate(req) {
-        if (!req.query.code) {
-            const state = String(++stateId);
-            req.session.testState = state;
-            return this.redirect('/test-login?state=' + state);
-        }
-        if (!req.session.testState || req.query.state !== req.session.testState) return this.fail();
-        delete req.session.testState;
-        try {
-            const user = await findUser({ id: req.query.code, username: req.query.code });
-            if (!user) return this.fail();
-            this.success(user);
-        } catch (error) {
-            this.error(error);
-        }
+// 테스트 전용 앱에서만 계정을 준비합니다. 실제 앱의 카카오 라우터는 그대로 둡니다.
+const testApp = express();
+testApp.post('/login', express.json(), session, passport.initialize(), async (req, res, next) => {
+    try {
+        const user = await findUser({ id: req.body.id, username: req.body.id });
+        if (!user) return res.status(403).end();
+        req.login(user, err => {
+            if (err) return next(err);
+            res.status(200).end();
+        });
+    } catch (err) {
+        next(err);
     }
-};
-let stateId = 0;
+});
+testApp.use(app);
+
 let created = false;
 let kakaoId = 10000;
 
@@ -54,13 +51,11 @@ async function prepareDatabase() {
     } finally {
         await connection.close();
     }
-    await migrateDatabase();
-    await seedDatabase();
-    passport.use('kakao', testKakao);
+    await migrate();
+    await seed();
 }
 
 async function removeDatabase() {
-    passport.use(kakao);
     try {
         await models.sequelize.close();
     } finally {
@@ -77,7 +72,7 @@ async function removeDatabase() {
 }
 
 function data(response) {
-    assert.isTrue(response.body.ok);
+    assert.equal(response.body.ok, true);
     return response.body.data;
 }
 
@@ -91,9 +86,8 @@ const loginState = response => new URL(response.headers.location, 'http://127.0.
 const nextCode = () => String(++kakaoId);
 
 async function login(code = nextCode()) {
-    const agent = request.agent(app);
-    const state = loginState(await kakaoStart(agent).expect(302));
-    await callback(agent, { code, state }).expect(302).expect('Location', '/');
+    const agent = request.agent(testApp);
+    await agent.post('/login').send({ id: code }).expect(200);
     const me = data(await agent.get('/api/auth/me').expect(200));
     return { agent, id: me.userId };
 }
@@ -135,16 +129,21 @@ async function battle(withGuest = false) {
     return game;
 }
 
-async function easyBattle(withGuest = false) {
-    const game = await battle(withGuest);
-    // 실제 전투 판정에서 첫 라운드에 승리하도록 테스트 몬스터 상태를 조정합니다.
-    const row = await models.Battle.findByPk(game.battleId);
-    const monster = row.monster_state;
-    monster.hp = 1;
-    monster.maxHp = 1;
+// 무작위 몬스터의 수치만 바꾸며 실제 API의 전투 계산을 그대로 사용합니다.
+async function setMonster(id, hp, attack) {
+    const row = await models.Battle.findOne({ where: { id } });
+    const monster = JSON.parse(row.monster_state);
+    monster.hp = hp;
+    monster.maxHp = hp;
+    monster.attack = attack;
     monster.defense = 0;
     monster.counterChance = 0;
-    await models.Battle.update({ monster_state: monster }, { where: { id: game.battleId } });
+    await models.Battle.update({ monster_state: JSON.stringify(monster) }, { where: { id } });
+}
+
+async function easyBattle(withGuest = false) {
+    const game = await battle(withGuest);
+    await setMonster(game.battleId, 1, 1);
     return game;
 }
 
@@ -166,8 +165,8 @@ async function finishedGame(withGuest = false) {
 }
 
 module.exports = {
-    app, models, testKakao, kakao, passport, prepareDatabase, removeDatabase, data, get, post,
+    app, models, prepareDatabase, removeDatabase, data, get, post,
     kakaoStart, callback, loginState, nextCode, login,
-    waitingRoom, exploration, roomInput, battle, easyBattle, wonBattle, finishedGame
+    waitingRoom, exploration, roomInput, battle, setMonster, easyBattle, wonBattle, finishedGame
 };
 

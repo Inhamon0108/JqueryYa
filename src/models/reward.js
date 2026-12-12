@@ -16,9 +16,9 @@ module.exports = class Reward extends Sequelize.Model {
                     type: Sequelize.INTEGER.UNSIGNED, allowNull: false, defaultValue: 0,
                     primaryKey: true
                 },
-                options: { type: Sequelize.JSON, allowNull: false },
+                options: { type: Sequelize.TEXT, allowNull: false },
                 pick_count: { type: Sequelize.INTEGER.UNSIGNED, allowNull: false, defaultValue: 0 },
-                selections: { type: Sequelize.JSON, allowNull: false },
+                selections: { type: Sequelize.TEXT, allowNull: false },
                 completed_at: Sequelize.DATE(3)
             },
             {
@@ -28,8 +28,7 @@ module.exports = class Reward extends Sequelize.Model {
                 timestamps: false,
                 engine: 'InnoDB',
                 charset: 'utf8mb4',
-                collate: 'utf8mb4_unicode_ci',
-                indexes: []
+                collate: 'utf8mb4_unicode_ci'
             }
         );
     }

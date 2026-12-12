@@ -4,7 +4,7 @@ const { sessionFrom, activityTo, statsTo } = require('./mappers');
 // 게임 상태의 복원과 변경분 저장을 여러 API에서 공유합니다.
 async function loadSession(id, { includePlayers = true } = {}) {
     const { Activity, ActivityPlayer } = models;
-    const row = await Activity.findByPk(id);
+    const row = await Activity.findOne({ where: { id } });
     if (!row) return null;
 
     const players = includePlayers
@@ -16,7 +16,7 @@ async function loadSession(id, { includePlayers = true } = {}) {
     return sessionFrom(row, players);
 }
 
-// 루트가 결정한 변경을 적용하며 이전 방·라운드 전체를 다시 저장하지 않습니다.
+// 이번 요청에서 바뀐 활동, 참가자, 전투, 보상만 저장합니다.
 async function save(gameSession, { roundResult = null } = {}) {
     const { Activity, ActivityPlayer, Room } = models;
     const activityId = gameSession.id;
@@ -81,8 +81,8 @@ async function saveBattle(gameSession, result) {
                 room_id: newBattle.roomId,
                 floor: newBattle.floor,
                 multiplier_units: newBattle.multiplierUnits,
-                monster_state: newBattle.monster,
-                player_state: newBattle.players
+                monster_state: JSON.stringify(newBattle.monster),
+                player_state: JSON.stringify(newBattle.players)
             }
         );
         newBattle.id = String(row.id);
@@ -90,8 +90,8 @@ async function saveBattle(gameSession, result) {
     } else if (battle) {
         await Battle.update(
             {
-                monster_state: battle.monster,
-                player_state: battle.players,
+                monster_state: JSON.stringify(battle.monster),
+                player_state: JSON.stringify(battle.players),
                 status: battle.status,
                 round_number: battle.roundNumber,
                 ended_at: battle.endedAt
@@ -101,9 +101,9 @@ async function saveBattle(gameSession, result) {
     }
 
     if (round) {
-        const values = { actions: round.actions };
+        const values = { actions: JSON.stringify(round.actions) };
         if (round.resolvedAt) {
-            values.result = result;
+            values.result = JSON.stringify(result);
             values.resolved_at = round.resolvedAt;
         }
         await Round.update(values, {
@@ -115,8 +115,8 @@ async function saveBattle(gameSession, result) {
             {
                 battle_id: current.id,
                 round_number: nextRound.number,
-                expected_users: nextRound.expectedUsers,
-                actions: {}
+                expected_users: JSON.stringify(nextRound.expectedUsers),
+                actions: JSON.stringify({})
             }
         );
     }
@@ -136,14 +136,14 @@ async function saveReward(activityId, { newReward, reward }) {
                 activity_id: activityId,
                 floor: newReward.floor,
                 pick_count: newReward.pickCount,
-                options: newReward.options,
-                selections: {}
+                options: JSON.stringify(newReward.options),
+                selections: JSON.stringify({})
             }
         );
     }
     if (reward) {
         await Reward.update(
-            { selections: reward.selections, completed_at: reward.completedAt },
+            { selections: JSON.stringify(reward.selections), completed_at: reward.completedAt },
             { where: { activity_id: activityId, floor: reward.floor } }
         );
     }
@@ -161,10 +161,13 @@ async function purgeDetails(activityId) {
     for (const model of [Reward, Room, ActivityPlayer]) await model.destroy({ where });
 }
 
-module.exports = {
-    loadSession,
-    save,
-    saveBattle,
-    saveReward,
-    purgeDetails
-};
+// 한 서버에서 앞 요청의 저장이 끝난 뒤 다음 요청이 상태를 읽습니다.
+// 앞 요청이 실패해도 다음 요청은 실행하고 오류는 해당 라우터로 전달합니다.
+let previous = Promise.resolve();
+function inOrder(work) {
+    const result = previous.then(work);
+    previous = result.catch(() => {});
+    return result;
+}
+
+module.exports = { loadSession, save, inOrder };

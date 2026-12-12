@@ -1,13 +1,10 @@
-const { fault } = require('../utils/fault');
-const { maxPlayers, initial } = require('./rules');
-const { Player, PlayerStats } = require('./player');
-const { Battle, stale } = require('./battle');
-const { scale } = require('./difficulty');
-const { monsterMove } = require('./combat');
-const RewardOffer = require('./reward-offer');
+const { fault } = require('../errors');
+const { maxPlayers, initial, scale, generateRooms } = require('./rules');
+const { Player, PlayerStats, RewardOffer } = require('./player');
+const { Battle, stale, monsterMove, resolve } = require('./battle');
 
 const conflict = () => fault('INVALID_STATE', '현재 상태에서는 실행할 수 없습니다.');
-const playing = status => ['ROOM_SELECTION', 'IN_BATTLE', 'REWARD_SELECTION'].includes(status);
+const playing = status => status === 'ROOM_SELECTION' || status === 'IN_BATTLE' || status === 'REWARD_SELECTION';
 
 // Activity는 대기부터 종료까지의 게임 활동이며 GameSession이 상태 전이와 저장할 변경을 관리합니다.
 class GameSession {
@@ -26,7 +23,7 @@ class GameSession {
     }
 
     member(userId) {
-        return this.players.find(player => player.userId === userId);
+        for (const player of this.players) if (player.userId === userId) return player;
     }
 
     requireHost(userId) {
@@ -63,7 +60,8 @@ class GameSession {
             return 'CANCELLED';
         }
 
-        this.players = this.players.filter(player => player.userId !== userId);
+        // 정원은 두 명이므로 참가자가 나가면 방장만 남습니다.
+        this.players = [this.member(this.hostId)];
         this.changes.removed = userId;
         this.change({ playerCount: this.playerCount - 1 });
         return 'LEFT';
@@ -79,11 +77,11 @@ class GameSession {
             throw conflict();
     }
 
-    startGame(userId, createRooms, now) {
+    startGame(userId, catalogue) {
         this.requireStart(userId);
-        this.changes.rooms = createRooms(1);
+        this.changes.rooms = generateRooms(1, catalogue);
         for (const player of this.players) this.setStats(player, new PlayerStats(initial));
-        this.change({ status: 'ROOM_SELECTION', floor: 1, startedAt: new Date(now()) });
+        this.change({ status: 'ROOM_SELECTION', floor: 1, startedAt: new Date() });
     }
 
     requireRoomSelection(userId, floor) {
@@ -112,7 +110,7 @@ class GameSession {
         return battle;
     }
 
-    submitAction(battle, round, userId, action, resolve, rng, now) {
+    submitAction(battle, round, userId, action, rng = Math.random) {
         if (!round) throw stale();
 
         // 과거 라운드의 재전송도 첫 행동을 검사한 뒤 저장된 결과를 돌려줍니다.
@@ -140,7 +138,7 @@ class GameSession {
             move,
             rng
         );
-        const time = now();
+        const time = Date.now();
 
         round.resolvedAt = new Date(time);
         this.changes.round = round;
@@ -160,7 +158,7 @@ class GameSession {
                 clearedFloors: this.clearedFloors + 1
             });
         } else if (battle.status === 'LOST') {
-            this.finish('DEFEAT', now());
+            this.finish('DEFEAT', time);
         } else {
             this.change({});
         }
@@ -189,15 +187,15 @@ class GameSession {
         return false;
     }
 
-    advanceFloor(offer, createRooms, now) {
+    advanceFloor(offer, catalogue) {
         this.requireFloor('REWARD_SELECTION', offer.floor);
         if (offer !== this.changes.reward || !offer.allSelected(this.players)) throw conflict();
         const nextFloor = this.floor + 1;
         for (const player of this.players)
             this.setStats(player, player.stats.nextFloor(this.floor));
 
-        offer.completedAt = new Date(now());
-        this.changes.rooms = createRooms(nextFloor);
+        offer.completedAt = new Date();
+        this.changes.rooms = generateRooms(nextFloor, catalogue);
         this.change({
             status: 'ROOM_SELECTION',
             floor: nextFloor,
@@ -233,12 +231,12 @@ class GameSession {
         this.changes.state.currentBattleId = id;
     }
 
-    purge(cutoff, now) {
+    purge(cutoff) {
         if (this.status !== 'FINISHED' || this.purgedAt || this.endedAt.getTime() > cutoff)
             return false;
 
         this.changes.purgeDetails = true;
-        this.change({ purgedAt: new Date(now()), currentBattleId: null, selectedRoomId: null });
+        this.change({ purgedAt: new Date(), currentBattleId: null, selectedRoomId: null });
         return true;
     }
 

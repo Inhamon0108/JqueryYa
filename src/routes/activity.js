@@ -1,15 +1,13 @@
-const inOrder = require('../game/order');
 const express = require('express');
 const { Profile, Room, Monster, Reward } = require('../models');
 const { isLoggedIn, loadActivity } = require('./helpers');
-const { id, integer } = require('../utils/validate');
+const { id, integer } = require('../validate');
 const { activitySummary, activityView, playersView } = require('../game/views');
-const { stageOf } = require('../game/difficulty');
+const { stageOf } = require('../game/rules');
 const { conflict } = require('../game/game-session');
 const state = require('../game/state');
 const { monsterFrom, roomFrom, rewardFrom } = require('../game/mappers');
 const { leaveActivity } = require('../game/finish');
-const generateRooms = require('../game/map-generator');
 
 const router = express.Router();
 router.use(isLoggedIn);
@@ -29,7 +27,7 @@ router.get('/:activityId', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await inOrder(async () => {
+        const data = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id, {
                 allowLobbySpectators: true
             });
@@ -43,14 +41,15 @@ router.get('/:activityId', async (req, res, next) => {
     }
 });
 
-// 대기방 또는 진행 중인 게임에서 이탈
+// 게임 시작 이후에만 탐험을 종료합니다. 대기방은 별도 이탈 경로를 사용합니다.
 router.post('/:activityId/leave', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await inOrder(async () => {
+        const data = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
 
+            if (gameSession.status === 'WAITING') throw conflict();
             return leaveActivity(gameSession, req.user.id);
         });
 
@@ -65,7 +64,7 @@ router.get('/:activityId/players', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await inOrder(async () => {
+        const data = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
             if (gameSession.status === 'FINISHED') throw conflict();
 
@@ -83,7 +82,7 @@ router.get('/:activityId/map', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await inOrder(async () => {
+        const data = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
             if (!gameSession.floor || gameSession.status === 'FINISHED') throw conflict();
 
@@ -114,7 +113,7 @@ router.post('/:activityId/rooms/select', async (req, res, next) => {
         const floor = integer(req.body.floor, 'floor');
         const roomId = id(req.body.roomId, 'roomId');
 
-        const data = await inOrder(async () => {
+        const data = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
             gameSession.requireRoomSelection(req.user.id, floor);
 
@@ -124,7 +123,7 @@ router.post('/:activityId/rooms/select', async (req, res, next) => {
                 })
             );
             const monster = room
-                ? monsterFrom(await Monster.findByPk(room.monsterId))
+                ? monsterFrom(await Monster.findOne({ where: { id: room.monsterId } }))
                 : null;
 
             if (room) room.monster = monster;
@@ -148,7 +147,7 @@ router.get('/:activityId/rewards', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await inOrder(async () => {
+        const data = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
             gameSession.requireFloor('REWARD_SELECTION');
 
@@ -180,16 +179,24 @@ router.post('/:activityId/rewards/select', async (req, res, next) => {
         const activityId = id(req.params.activityId, 'activityId');
         const floor = integer(req.body.floor, 'floor');
 
-        const data = await inOrder(async () => {
+        const data = await state.inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
-            gameSession.requireFloor('REWARD_SELECTION', floor);
+            // 마지막 선택의 응답을 받지 못해 다시 보내도 다음 층은 한 번만 엽니다.
+            const retry = gameSession.status === 'ROOM_SELECTION' && gameSession.floor === floor + 1;
+            if (!retry) gameSession.requireFloor('REWARD_SELECTION', floor);
 
             const reward = rewardFrom(
                 await Reward.findOne({
-                    where: { activity_id: activityId, floor: floor }
+                    where: { activity_id: activityId, floor }
                 })
             );
 
+            if (retry) {
+                if (!reward || !reward.completedAt || !reward.selections[req.user.id]) throw conflict();
+                reward.select(req.user.id, req.body.choices);
+                return { accepted: true, status: gameSession.status, floor: gameSession.floor,
+                    stage: stageOf(gameSession.floor) };
+            }
             const complete = gameSession.selectReward(
                 req.user.id,
                 floor,
@@ -202,11 +209,7 @@ router.post('/:activityId/rewards/select', async (req, res, next) => {
                     attributes: ['id', 'name']
                 });
 
-                gameSession.advanceFloor(
-                    reward,
-                    nextFloor => generateRooms(nextFloor, catalogue, Math.random),
-                    Date.now
-                );
+                gameSession.advanceFloor(reward, catalogue);
             }
             await state.save(gameSession);
 

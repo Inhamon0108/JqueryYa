@@ -1,5 +1,26 @@
+const { UniqueConstraintError } = require('sequelize');
+
+// 도메인은 오류 의미만 결정하고 HTTP 계층이 상태 코드로 변환합니다.
+class Fault extends Error {
+    constructor(code, message) {
+        super(message);
+        this.name = 'Fault';
+        this.code = code;
+    }
+}
+
+const fault = (code, message) => new Fault(code, message);
+
+// 드라이버의 오류는 공개 오류 의미로 변환합니다.
+function mapDatabaseError(err) {
+    const code = err.original && err.original.code;
+    if (code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT')
+        return fault('DB_CONFLICT', '다른 요청이 처리 중입니다. 다시 시도하세요.');
+    if (err instanceof UniqueConstraintError) return fault('DUPLICATE', '이미 등록된 정보입니다.');
+    return err;
+}
+
 let requestNumber = 0;
-const { Fault, fault } = require('./fault');
 
 // 업무 오류에서 나오는 기존 HTTP 상태와 응답 구조를 이곳에서만 결정합니다.
 const statuses = {
@@ -33,6 +54,7 @@ function requestId(req, res, next) {
 }
 
 function errors(err, req, res, next) {
+    err = mapDatabaseError(err);
     if (res.headersSent) return next(err);
     if (err.type === 'entity.parse.failed') err = fault('INVALID_JSON', '잘못된 JSON입니다.');
     if (err.type === 'entity.too.large')
@@ -52,4 +74,4 @@ function errors(err, req, res, next) {
         .json({ ok: false, error: { code: 'INTERNAL_ERROR', message: '서버 내부 오류입니다.' } });
 }
 
-module.exports = { requestId, errors };
+module.exports = { requestId, errors, fault };

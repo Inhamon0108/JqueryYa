@@ -1,4 +1,6 @@
-const { Profile, Record, RecordPlayer, ActiveMembership } = require('../models');
+const { Op } = require('sequelize');
+const { playing } = require('./game-session');
+const { Activity, ActivityPlayer, Profile, Record, RecordPlayer, ActiveMembership } = require('../models');
 const state = require('./state');
 
 // 게임 종료와 전적 저장은 순서대로 처리합니다.
@@ -59,4 +61,88 @@ async function leaveActivity(gameSession, userId) {
         score: gameSession.clearedFloors
     };
 }
-module.exports = { recordFinished, leaveActivity };
+const heartbeatMs = 120000;
+const scanMs = 15000;
+const retentionMs = 600000;
+
+// 연결이 끊긴 활동은 처리 직전에 다시 검사하고, 종료 상세 데이터는 보존 기간 뒤 정리합니다.
+async function runCleanup() {
+    const now = Date.now();
+    const stale = await ActivityPlayer.findAll({
+        attributes: ['activity_id', 'user_id'],
+        where: { last_seen_at: { [Op.lte]: new Date(now - heartbeatMs) } },
+        include: [{ model: Activity, attributes: [], where: { purged_at: null, ended_at: null } }],
+        limit: 100
+    });
+    const finished = await Activity.findAll({
+        attributes: ['id'],
+        limit: 100,
+        where: { ended_at: { [Op.lte]: new Date(now - retentionMs) }, purged_at: null }
+    });
+    for (const candidate of stale) {
+        try {
+            await state.inOrder(async () => {
+                const gameSession = await state.loadSession(String(candidate.activity_id));
+                if (!gameSession || gameSession.status === 'FINISHED') return;
+                let lost;
+                for (const player of gameSession.players) {
+                    if (player.lastSeenAt.getTime() <= Date.now() - heartbeatMs) {
+                        lost = player;
+                        if (player.userId === gameSession.hostId) break;
+                    }
+                }
+                if (!lost) return;
+                if (playing(gameSession.status)) {
+                    gameSession.finish('DISCONNECTED', Date.now());
+                    await recordFinished(gameSession);
+                    await state.save(gameSession);
+                } else {
+                    await leaveActivity(gameSession, lost.userId);
+                }
+            });
+        } catch (err) {
+            console.error(
+                JSON.stringify({
+                    job: 'expire',
+                    activityId: String(candidate.activity_id),
+                    name: err.name
+                })
+            );
+        }
+    }
+    for (const candidate of finished) {
+        try {
+            await state.inOrder(async () => {
+                const gameSession = await state.loadSession(String(candidate.id), {
+                    includePlayers: false
+                });
+                if (gameSession && gameSession.purge(Date.now() - retentionMs))
+                    await state.save(gameSession);
+            });
+        } catch (err) {
+            console.error(
+                JSON.stringify({ job: 'purge', activityId: String(candidate.id), name: err.name })
+            );
+        }
+    }
+}
+
+function startCleanup() {
+    let timer;
+    let stopped = false;
+    const tick = async () => {
+        try {
+            await runCleanup();
+        } catch (err) {
+            console.error(JSON.stringify({ job: 'cleanup', name: err.name }));
+        }
+        if (!stopped) timer = setTimeout(tick, scanMs);
+    };
+    tick();
+    return () => {
+        stopped = true;
+        clearTimeout(timer);
+    };
+}
+
+module.exports = { recordFinished, leaveActivity, runCleanup, startCleanup, retentionMs };

@@ -1,9 +1,7 @@
 const app = require('./app');
 const { sequelize } = require('./models');
-const initDatabase = require('./models/setup/init-db');
-const migrateDatabase = require('./models/setup/migrate-db');
-const seedDatabase = require('./models/setup/seed-db');
-const { startCleanup } = require('./game/cleanup');
+const { init, migrate, seed } = require('./models/setup');
+const { startCleanup } = require('./game/finish');
 
 // 테스트용 app.js와 실제 서버 시작 코드를 분리합니다.
 async function start() {
@@ -12,10 +10,10 @@ async function start() {
         await sequelize.authenticate();
     } catch (err) {
         if (!err.original || err.original.code !== 'ER_BAD_DB_ERROR') throw err;
-        await initDatabase();
+        await init();
     }
-    await migrateDatabase();
-    await seedDatabase();
+    await migrate();
+    await seed();
 
     const server = app.listen(app.get('port'), process.env.AIAIA_BIND_HOST, () => {
         console.log(`AIAIA 대기 중 (포트 ${server.address().port})`);

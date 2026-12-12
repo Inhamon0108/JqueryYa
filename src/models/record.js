@@ -23,7 +23,7 @@ module.exports = class Record extends Sequelize.Model {
                     allowNull: false,
                     defaultValue: Sequelize.NOW
                 },
-                end_reason: { type: Sequelize.STRING(24), allowNull: false, unique: false }
+                end_reason: { type: Sequelize.STRING(24), allowNull: false }
             },
             {
                 sequelize,
@@ -33,7 +33,7 @@ module.exports = class Record extends Sequelize.Model {
                 engine: 'InnoDB',
                 charset: 'utf8mb4',
                 collate: 'utf8mb4_unicode_ci',
-                indexes: [{ fields: ['cleared_floors', 'played_at', 'id'], unique: false }]
+                indexes: [{ fields: ['cleared_floors', 'played_at', 'id'] }]
             }
         );
     }

@@ -9,7 +9,6 @@ module.exports = class Room extends Sequelize.Model {
                 activity_id: {
                     type: Sequelize.BIGINT.UNSIGNED,
                     allowNull: false,
-                    primaryKey: false,
                     references: { model: 'activities', key: 'id' },
                     onDelete: 'CASCADE'
                 },

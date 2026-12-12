@@ -1,9 +1,9 @@
-const inOrder = require('../game/order');
+const { inOrder } = require('../game/state');
 const express = require('express');
 const { Record, RecordPlayer } = require('../models');
 const { isLoggedIn } = require('./helpers');
-const { id, page } = require('../utils/validate');
-const { fault } = require('../utils/fault');
+const { id, page } = require('../validate');
+const { fault } = require('../errors');
 
 const router = express.Router();
 router.use(isLoggedIn);
@@ -54,9 +54,11 @@ async function listRecords(paging, userId, ranking) {
         const { page: current, limit, offset } = paging;
         const options = { order: ranking ? rankingOrder : recentOrder };
         if (userId) {
-            options.include = [{ association: 'players', attributes: [], where: { user_id: userId } }];
+            options.include = [{ model: RecordPlayer, attributes: [], where: { user_id: userId } }];
         }
-        const count = await Record.count(options);
+        const ids = await Record.findAll({
+            attributes: ['id'], include: options.include
+        });
         options.limit = limit;
         options.offset = offset;
         const rows = await Record.findAll(options);
@@ -72,7 +74,7 @@ async function listRecords(paging, userId, ranking) {
             if (ranking) item.rank = userId ? ranks[row.id] : offset + items.length + 1;
             items.push(item);
         }
-        return { items, page: current, limit, total: count };
+        return { items, page: current, limit, total: ids.length };
     });
 }
 
@@ -130,7 +132,7 @@ router.get('/:recordId', async (req, res, next) => {
         const recordId = id(req.params.recordId, 'recordId');
 
         const data = await inOrder(async () => {
-            const row = await Record.findByPk(recordId);
+            const row = await Record.findOne({ where: { id: recordId } });
             if (!row) throw fault('NOT_FOUND', '전투기록을 찾을 수 없습니다.');
 
             const grouped = await participants([recordId]);

@@ -32,11 +32,7 @@ const models = {
     RecordPlayer
 };
 for (const name of Object.keys(models)) models[name].init(sequelize);
-ActivityPlayer.belongsTo(Activity, {
-    as: 'activity',
-    foreignKey: 'activity_id',
-    constraints: false
-});
-Record.hasMany(RecordPlayer, { as: 'players', foreignKey: 'record_id' });
+ActivityPlayer.belongsTo(Activity, { foreignKey: 'activity_id', onDelete: 'CASCADE' });
+Record.hasMany(RecordPlayer, { foreignKey: 'record_id', onDelete: 'CASCADE' });
 models.sequelize = sequelize;
 module.exports = models;

@@ -40,7 +40,7 @@ module.exports = class ActivityPlayer extends Sequelize.Model {
                 engine: 'InnoDB',
                 charset: 'utf8mb4',
                 collate: 'utf8mb4_unicode_ci',
-                indexes: [{ fields: ['last_seen_at'], unique: false }]
+                indexes: [{ fields: ['last_seen_at'] }]
             }
         );
     }

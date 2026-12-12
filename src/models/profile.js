@@ -12,10 +12,10 @@ module.exports = class Profile extends Sequelize.Model {
                     references: { model: 'users', key: 'id' },
                     onDelete: 'CASCADE'
                 },
-                nickname: { type: Sequelize.STRING(40), allowNull: false, unique: false },
+                nickname: { type: Sequelize.STRING(40), allowNull: false },
                 avatar_url: Sequelize.STRING(500),
                 bio: {
-                    type: Sequelize.STRING(500), allowNull: false, unique: false,
+                    type: Sequelize.STRING(500), allowNull: false,
                     defaultValue: ''
                 },
                 privacy: {
@@ -31,8 +31,7 @@ module.exports = class Profile extends Sequelize.Model {
                 timestamps: false,
                 engine: 'InnoDB',
                 charset: 'utf8mb4',
-                collate: 'utf8mb4_unicode_ci',
-                indexes: []
+                collate: 'utf8mb4_unicode_ci'
             }
         );
     }

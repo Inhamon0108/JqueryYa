@@ -1,8 +1,7 @@
-const { shortName } = require('../utils/validate');
 const { Strategy } = require('passport-kakao');
 const { User, Profile, Role, UserRole } = require('../models');
-const inOrder = require('../game/order');
-const normalizeId = require('../utils/id');
+const { inOrder } = require('../game/state');
+const { normalizeId, shortName } = require('../validate');
 
 async function findUser(profile) {
     const kakaoId = normalizeId(profile.id);
@@ -14,7 +13,7 @@ async function findUser(profile) {
     if (!user) user = await User.create({ kakao_id: kakaoId });
     const userId = user.id;
     // 첫 로그인 중 저장이 끊겼다면 다음 로그인에서 빠진 정보만 채웁니다.
-    if (!await Profile.findByPk(userId)) {
+    if (!await Profile.findOne({ where: { user_id: userId } })) {
         const nickname = shortName((profile.username || '').trim(), 40);
         await Profile.create({ user_id: userId, nickname: nickname || '모험가 ' + userId });
     }

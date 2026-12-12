@@ -15,7 +15,6 @@ module.exports = class ActiveMembership extends Sequelize.Model {
                 activity_id: {
                     type: Sequelize.BIGINT.UNSIGNED,
                     allowNull: false,
-                    primaryKey: false,
                     references: { model: 'activities', key: 'id' },
                     onDelete: 'CASCADE'
                 }
@@ -27,8 +26,7 @@ module.exports = class ActiveMembership extends Sequelize.Model {
                 timestamps: false,
                 engine: 'InnoDB',
                 charset: 'utf8mb4',
-                collate: 'utf8mb4_unicode_ci',
-                indexes: []
+                collate: 'utf8mb4_unicode_ci'
             }
         );
     }

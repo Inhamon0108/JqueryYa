@@ -1,9 +1,7 @@
 const { RecordPlayer, ActivityPlayer } = require('../models');
-const { fault } = require('../utils/fault');
+const { fault } = require('../errors');
 const state = require('../game/state');
-const { retentionMs } = require('../game/settings');
-const { mapDatabaseError } = require('../utils/database-error');
-const http = require('../utils/http');
+const { retentionMs } = require('../game/finish');
 
 function isLoggedIn(req, res, next) {
     res.set('Cache-Control', 'no-store');
@@ -46,7 +44,4 @@ async function loadActivity(
     return gameSession;
 }
 
-function errors(err, req, res, next) {
-    return http.errors(mapDatabaseError(err), req, res, next);
-}
-module.exports = { isLoggedIn, loadActivity, errors };
+module.exports = { isLoggedIn, loadActivity };

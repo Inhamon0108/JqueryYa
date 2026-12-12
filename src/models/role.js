@@ -15,8 +15,7 @@ module.exports = class Role extends Sequelize.Model {
                 timestamps: false,
                 engine: 'InnoDB',
                 charset: 'utf8mb4',
-                collate: 'utf8mb4_unicode_ci',
-                indexes: []
+                collate: 'utf8mb4_unicode_ci'
             }
         );
     }

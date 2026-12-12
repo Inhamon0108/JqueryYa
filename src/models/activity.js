@@ -9,11 +9,10 @@ module.exports = class Activity extends Sequelize.Model {
                 host_id: {
                     type: Sequelize.BIGINT.UNSIGNED,
                     allowNull: false,
-                    primaryKey: false,
                     references: { model: 'users', key: 'id' },
                     onDelete: 'CASCADE'
                 },
-                name: { type: Sequelize.STRING(40), allowNull: false, unique: false },
+                name: { type: Sequelize.STRING(40), allowNull: false },
                 player_count: {
                     type: Sequelize.INTEGER.UNSIGNED,
                     allowNull: false,
@@ -55,8 +54,8 @@ module.exports = class Activity extends Sequelize.Model {
                 charset: 'utf8mb4',
                 collate: 'utf8mb4_unicode_ci',
                 indexes: [
-                    { fields: ['status', 'player_count'], unique: false },
-                    { fields: ['ended_at', 'purged_at'], unique: false }
+                    { fields: ['status', 'player_count'] },
+                    { fields: ['ended_at', 'purged_at'] }
                 ]
             }
         );

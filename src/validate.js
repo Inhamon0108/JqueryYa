@@ -1,7 +1,17 @@
-const normalizeId = require('./id');
-const { fault } = require('./fault');
+const { fault } = require('./errors');
 
-// 요청 검증은 컨트롤러에서 사용하고 도메인은 이 모듈에 의존하지 않습니다.
+// 긴 회원번호는 숫자로 바꾸지 않고 자릿수와 문자열을 비교합니다.
+function normalizeId(value) {
+    if (typeof value === 'number' && value > 9007199254740991) return null;
+    if (typeof value !== 'number' && typeof value !== 'string') return null;
+    const raw = String(value);
+    if (!/^\d{1,20}$/.test(raw)) return null;
+    const id = raw.replace(/^0+/, '');
+    if (!id || (id.length === 20 && id > '18446744073709551615')) return null;
+    return id;
+}
+
+// 라우터에서 사용할 입력값 검사
 const invalid = label => fault('INVALID_INPUT', `${label} 값이 올바르지 않습니다.`);
 function id(value, label = 'ID') {
     const parsed = normalizeId(value);
@@ -25,8 +35,8 @@ function string(value, { key, min, max, trim = true }) {
 }
 
 function choice(value, choices, label) {
-    if (!choices.includes(value)) throw invalid(label);
-    return value;
+    for (const option of choices) if (option === value) return value;
+    throw invalid(label);
 }
 
 function page(query) {
@@ -46,4 +56,4 @@ function shortName(value, limit) {
     return result;
 }
 
-module.exports = { shortName, id, integer, string, choice, page };
+module.exports = { normalizeId, shortName, id, integer, string, choice, page };
