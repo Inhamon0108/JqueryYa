@@ -3,43 +3,38 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>AIAIA · 턴제 탐험</title>
+    <title>AIAIA · 던전 탐험</title>
+    <link rel="icon" href="/assets/rune.svg">
     <link rel="stylesheet" href="/style.css">
     <script src="/vendor/axios.min.js" defer></script>
     <script src="/game.js" defer></script>
 </head>
 <body>
-    <!-- 로그인 계정과 세션 종료 버튼을 표시합니다. -->
     <header class="topbar">
-        <a href="/" class="identity">AIAIA</a>
-        <span id="identity" class="muted"></span>
-        <button id="logout" class="secondary" hidden>로그아웃</button>
+        <a href="/" class="identity"><img src="/assets/rune.svg" alt="">AIAIA</a>
+        <nav id="menu" aria-label="게임 메뉴" hidden>
+            <button id="nav-play">탐험</button>
+            <button id="nav-records">전투 기록</button>
+        </nav>
+        <button id="rename" title="닉네임 수정" hidden><span id="identity"></span> ✎</button>
+        <button id="logout" hidden>로그아웃</button>
     </header>
     <main>
-        <p id="notice" class="notice" role="status" hidden></p>
-
-        <!-- 첫 카카오 로그인에서 게임 계정이 자동으로 만들어집니다. -->
-        <section id="auth" class="entry">
-            <div class="intro">
-                <p class="eyebrow">1–2인 턴제 RPG</p>
-                <h1>턴제 탐험</h1>
-                <p class="muted">방을 열고, 행동을 고르고, 다음 층으로.</p>
+        <p id="notice" role="status" hidden></p>
+        <section id="auth" hidden>
+            <div class="entry">
+                <h1>던전 탐험</h1>
+                <p>혼자 또는 둘이서 즐기는 턴제 RPG.<br>몬스터를 물리치고 더 깊은 층에 도전하세요.</p>
+                <form action="/api/auth/kakao" method="get">
+                    <button class="kakao"><span aria-hidden="true"></span>카카오 로그인</button>
+                </form>
+                <small>첫 로그인 시 게임 계정이 생성됩니다.</small>
             </div>
-
-            <form class="panel" action="/api/auth/kakao" method="get">
-                <button type="submit">카카오로 로그인</button>
-            </form>
         </section>
-
-        <!-- 로그인 후 탐험 상태와 전투기록을 같은 영역에 그립니다. -->
         <section id="game" hidden>
-            <nav aria-label="게임 메뉴">
-                <button id="nav-play" class="secondary">탐험</button>
-                <button id="nav-records" class="secondary">전투기록</button>
-                <button id="rename" class="secondary">닉네임 수정</button>
-            </nav>
-            <div id="view"></div>
+            <div id="view" tabindex="-1"></div>
         </section>
+        <p id="loading" role="status">탐험 정보를 불러오는 중…</p>
     </main>
 </body>
 </html>

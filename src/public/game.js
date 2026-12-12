@@ -1,15 +1,11 @@
 'use strict';
 
-// 인증과 탐험 화면은 같은 API 응답을 사용합니다.
 const $ = selector => document.querySelector(selector);
 const view = $('#view');
 const auth = $('#auth');
 const game = $('#game');
-const labels = { ATTACK: '공격', DEFEND: '방어', COUNTER: '반격', HEAL: '회복',
-    MAX_HP: '최대 HP', DEFENSE: '방어력', COUNTER_CHANCE: '반격 확률' };
+const labels = { ATTACK: '공격', DEFEND: '방어', COUNTER: '반격', HEAL: '회복' };
 const statLabels = { MAX_HP: '최대 HP', DEFENSE: '방어력', COUNTER_CHANCE: '반격 확률', ATTACK: '공격력', HEAL: '회복력' };
-const statuses = { WAITING: '대기방', ROOM_SELECTION: '방 선택', IN_BATTLE: '전투',
-    REWARD_SELECTION: '보상 선택', FINISHED: '탐험 종료' };
 const reasons = { DEFEAT: '패배', PLAYER_LEFT: '참가자 이탈', DISCONNECTED: '연결 종료' };
 const prefixes = { all: '/records', me: '/records/me', rankings: '/records/rankings', myRanks: '/records/rankings/me' };
 let activityId, version = -1, poll, generation = 0, busy = false, screen = 'play';
@@ -17,11 +13,19 @@ let currentUserId = null;
 let lastSignature = '', renderedPhase = '', recordMode = 'me', recordPage = 1;
 const selectedRewardCodes = new Set();
 let rewardFloor = 0;
+let selectedAction = '';
+let shownRound = '';
+let previousHp = {};
+let lobbyPageNumber = 1;
+let lobbyName = '';
 
 // 화면은 서버가 확인한 계정 정보를 표시합니다.
 function showAccount(account) {
     currentUserId = account ? account.userId : null;
     const signedIn = Boolean(currentUserId);
+    $('#loading').hidden = true;
+    $('#menu').hidden = !signedIn;
+    $('#rename').hidden = !signedIn;
     auth.hidden = signedIn;
     game.hidden = !signedIn;
     $('#logout').hidden = !signedIn;
@@ -40,8 +44,18 @@ function append(parent, children) {
 }
 
 function render(sections) {
+    const focusKey = document.activeElement.dataset.key;
+    const cursor = document.activeElement.selectionStart;
     view.innerHTML = '';
     append(view, sections);
+    if (focusKey) {
+        for (const control of view.querySelectorAll('[data-key]')) {
+            if (control.dataset.key === focusKey) {
+                control.focus({ preventScroll: true });
+                if (cursor != null) control.setSelectionRange(cursor, cursor);
+            }
+        }
+    }
 }
 
 function notice(message, error = false) {
@@ -75,6 +89,7 @@ async function request(path, body) {
 function button(text, onClick, secondary = false) {
     const control = node('button', text, secondary ? 'secondary' : '');
     control.type = 'button';
+    control.dataset.key = text;
     control.addEventListener('click', onClick);
     return control;
 }
@@ -90,12 +105,16 @@ function selectActivity(id) {
     renderedPhase = '';
     selectedRewardCodes.clear();
     rewardFloor = 0;
+    shownRound = '';
+    previousHp = {};
+    lobbyPageNumber = 1;
     clearView();
 }
 
 async function command(work) {
     if (busy) return;
     busy = true;
+    view.setAttribute('aria-busy', 'true');
     notice();
     pause();
 
@@ -105,6 +124,7 @@ async function command(work) {
         notice(err.message, true);
     } finally {
         busy = false;
+        view.setAttribute('aria-busy', 'false');
         if (currentUserId) loop();
     }
 }
@@ -117,6 +137,8 @@ function pause() {
 // 화면을 전환하면 이전 폴링 응답을 버려 새 화면을 덮지 않게 합니다.
 async function loop() {
     if (!currentUserId) return;
+    $('#nav-play').setAttribute('aria-pressed', screen === 'play');
+    $('#nav-records').setAttribute('aria-pressed', screen === 'records');
     const serial = ++generation;
     clearTimeout(poll);
 
@@ -160,63 +182,100 @@ async function enter() {
     }
 }
 
-// 참가 가능한 대기방과 대기방 생성 양식을 그립니다.
+function pagination(page, changePage) {
+    const pages = node('div', null, 'pages');
+    const previous = button('이전', () => changePage(page.page - 1), true);
+    const next = button('다음', () => changePage(page.page + 1), true);
+    previous.disabled = page.page <= 1;
+    next.disabled = page.page * page.limit >= page.total;
+    append(pages, [previous, node('span', page.page), next]);
+    return pages;
+}
+
 async function lobbies(serial) {
-    const lobbyPage = await request('/lobbies');
-    if (serial !== generation || lastSignature === JSON.stringify(lobbyPage)) return;
-    lastSignature = JSON.stringify(lobbyPage);
-    const section = node('section', undefined, 'panel');
+    const page = await request('/lobbies?page=' + lobbyPageNumber);
+    if (serial !== generation || lastSignature === JSON.stringify(page)) return;
+    if (!page.items.length && lobbyPageNumber > 1) {
+        lobbyPageNumber--;
+        return loop();
+    }
+    lastSignature = JSON.stringify(page);
+    const section = node('section', null, 'lobby');
     const form = node('form');
     const input = node('input');
-    input.placeholder = '대기방 이름';
+    input.placeholder = '대기방 이름 (선택)';
     input.setAttribute('aria-label', '대기방 이름');
+    input.dataset.key = 'lobbyName';
+    input.value = lobbyName;
     input.maxLength = 40;
-
-    const create = node('button', '대기방 만들기');
-    append(form, [input, create]);
+    // 목록이 갱신돼도 작성 중인 방 이름은 유지합니다.
+    input.addEventListener('input', () => { lobbyName = input.value; });
+    append(form, [input, node('button', '방 만들기')]);
     form.addEventListener('submit', event => {
         event.preventDefault();
         command(async () => {
-            const lobby = await request('/lobbies', input.value.trim() ? { name: input.value } : {});
+            const lobby = await request('/lobbies', lobbyName.trim() ? { name: lobbyName } : {});
+            lobbyName = '';
             selectActivity(lobby.activityId);
         });
     });
-    append(section, [node('h1', '대기방'), form]);
-    const cards = node('div', undefined, 'cards');
-
-    for (const lobby of lobbyPage.items) {
-        const card = node('article');
-        append(card, [node('h3', lobby.name), node('p', '참가자 ' + lobby.playerCount + '/2', 'muted'),
-            button('참가', () => command(async () => {
-                await request('/lobbies/' + lobby.activityId + '/join', {});
-                selectActivity(lobby.activityId);
-            }))]);
-        append(cards, [card]);
+    append(section, [node('h1', '대기방'), node('p', '방을 만들면 혼자 시작하거나 동료 한 명을 기다릴 수 있어요.'), form,
+        node('h2', '참가 가능한 방 · ' + page.total)]);
+    for (const lobby of page.items) {
+        const row = node('div', null, 'line');
+        const join = button('참가', () => command(async () => {
+            await request('/lobbies/' + lobby.activityId + '/join', {});
+            selectActivity(lobby.activityId);
+        }), true);
+        join.dataset.key = 'join' + lobby.activityId;
+        join.setAttribute('aria-label', lobby.name + ' 참가');
+        append(row, [node('strong', lobby.name), node('span', lobby.playerCount + ' / ' + lobby.maxPlayers + '명'), join]);
+        section.appendChild(row);
     }
-    if (!lobbyPage.items.length) append(cards, [node('p', '참가 가능한 대기방이 없습니다.', 'muted')]);
-    render([section, cards]);
+    if (!page.items.length) section.appendChild(node('p', '아직 열린 방이 없습니다.', 'empty'));
+    if (page.total > page.limit) section.appendChild(pagination(page, number => { lobbyPageNumber = number; loop(); }));
+    render([section]);
 }
 
-function fighters(players, monster) {
-    const cards = node('div', undefined, 'cards');
-
-    for (const fighter of monster ? players.concat([monster]) : players) {
-        const card = node('article');
-        const title = fighter.name || fighter.nickname || fighter.userId;
-        append(card, [node('h3', title + (fighter.isHost ? ' · 방장' : ''))]);
-
-        if (fighter.hp != null) {
-            const hp = node('progress');
-            hp.max = fighter.maxHp;
-            hp.value = fighter.hp;
-            hp.setAttribute('aria-label', title + ' HP');
-            append(card, [node('p', 'HP ' + fighter.hp + '/' + fighter.maxHp), hp,
-                node('small', '공격 ' + fighter.attack + ' · 방어 ' + fighter.defense + ' · 회복 ' + fighter.heal +
-                    ' · 반격 ' + fighter.counterChance + '%', 'muted')]);
-        }
-        append(cards, [card]);
+function fighterView(fighter, events, actions) {
+    const enemy = Boolean(fighter.monsterId);
+    const id = enemy ? 'monster' : String(fighter.userId);
+    const title = enemy ? fighter.name : fighter.nickname || id;
+    const panel = node('div', null, enemy ? 'enemy' : 'player');
+    if (enemy) {
+        const portrait = node('img');
+        portrait.src = '/assets/' + fighter.monsterId + '.svg';
+        portrait.alt = '';
+        panel.appendChild(portrait);
     }
-    return cards;
+    const heading = node('div', null, 'line');
+    append(heading, [node('strong', title + (fighter.isHost ? ' · 방장' : ''))]);
+    panel.appendChild(heading);
+    if (fighter.hp == null) return panel;
+    heading.appendChild(node('span', fighter.hp + ' / ' + fighter.maxHp + ' HP'));
+    const bar = node('div', null, 'health');
+    const fill = node('div');
+    const startHp = previousHp[id] == null ? fighter.hp : previousHp[id];
+    fill.style.width = 100 * startHp / fighter.maxHp + '%';
+    bar.appendChild(fill);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+        fill.style.width = 100 * fighter.hp / fighter.maxHp + '%';
+    }));
+    previousHp[id] = fighter.hp;
+    append(panel, [bar, node('small', '공격 ' + fighter.attack + ' · 방어 ' + fighter.defense +
+        ' · 회복 ' + fighter.heal + ' · 반격 ' + fighter.counterChance + '%')]);
+    if (actions[id] === 'ATTACK') panel.classList.add('strike');
+    if (actions[id] === 'DEFEND') panel.appendChild(node('b', '방어', 'float DEFENSE'));
+    let hits = 0;
+    for (const event of events) {
+        if (String(event.targetId) !== id) continue;
+        const heal = event.type === 'HEAL';
+        if (!heal) panel.classList.add('hit');
+        const amount = node('b', (heal ? '+' : event.type === 'COUNTER' ? '반격 −' : '−') + event.amount, 'float ' + event.type);
+        amount.style.animationDelay = (160 + hits++ * 230) + 'ms';
+        panel.appendChild(amount);
+    }
+    return panel;
 }
 
 // 서버의 활동 단계에 맞춰 대기방, 맵, 전투, 보상 또는 종료 화면을 그립니다.
@@ -238,13 +297,14 @@ async function activity(serial) {
     if (floorMap && floorMap.floor !== state.floor) return;
     if (rewardOffer && rewardOffer.floor !== state.floor) return;
     if (state.version === version && renderedPhase === state.status && view.childElementCount) return;
+    const changedPhase = renderedPhase !== state.status;
     version = state.version;
     renderedPhase = state.status;
-
-    const panel = node('section', undefined, 'panel');
-    append(panel, [node('h1', statuses[state.status]), node('p', state.name + ' · 탐험 #' + activityId +
-        ' · ' + (state.floor ? state.floor + '층 · ' : '') + state.score + '점', 'muted')]);
+    const panel = node('section', null, 'summary');
     const host = currentUserId === state.hostId;
+    const title = state.status === 'WAITING' ? state.name : '지하 ' + state.floor + '층';
+    append(panel, [node('h1', title), node('span', state.status === 'WAITING'
+        ? state.players.length + ' / 2명' : state.score + '점')]);
     const controls = node('div', undefined, 'actions');
 
     if (state.status === 'FINISHED') {
@@ -268,12 +328,44 @@ async function activity(serial) {
     }
 
     append(panel, [controls]);
-    const sections = [panel, fighters(state.players, state.status === 'IN_BATTLE' ? battle.monster : null)];
+    const sections = [panel];
+    const party = node('div', null, 'party');
+    // 제출 상태만 바뀐 응답에는 직전 라운드의 피해 효과를 다시 재생하지 않습니다.
+    const roundKey = lastRound ? battle.battleId + ':' + lastRound.roundNumber : '';
+    const fresh = roundKey && roundKey !== shownRound;
+    const events = fresh ? lastRound.result.events : [];
+    const actions = fresh ? lastRound.result.actions : {};
+    // 동료가 먼저 제출해도 같은 라운드에서 고른 행동은 유지합니다.
+    if (changedPhase || fresh || (battle && battle.myAction)) selectedAction = '';
+    if (fresh) {
+        shownRound = roundKey;
+        actions.monster = lastRound.result.monsterAction;
+    }
+    for (const player of state.players) party.appendChild(fighterView(player, events, actions));
+    if (state.status === 'IN_BATTLE') {
+        if (changedPhase) delete previousHp.monster;
+        const enemy = fighterView(battle.monster, events, actions);
+        if (changedPhase) enemy.classList.add('arrive');
+        sections.push(enemy);
+    }
+    if (state.status === 'REWARD_SELECTION') {
+        if (fresh && changedPhase) {
+            const defeated = fighterView(battle.monster, events, actions);
+            defeated.classList.add('defeated');
+            sections.push(defeated);
+        }
+        sections.push(reward(path, rewardOffer, changedPhase));
+    }
+    sections.push(party);
+    if (state.status === 'WAITING') sections.push(node('p', host ? '혼자서도 시작할 수 있어요.' : '방장이 게임을 시작하면 탐험에 참가합니다.'));
     if (state.status === 'ROOM_SELECTION') sections.push(rooms(path, floorMap, host));
     if (state.status === 'IN_BATTLE') sections.push(battleActions(battle));
-    if (state.status === 'REWARD_SELECTION') sections.push(reward(path, rewardOffer));
     if (lastRound) sections.push(roundLog(lastRound, state.players, battle.monster.name));
     render(sections);
+    if (changedPhase && screen === 'play') {
+        view.focus();
+        window.scrollTo(0, 0);
+    }
 }
 
 function rooms(path, floorMap, host) {
@@ -281,6 +373,10 @@ function rooms(path, floorMap, host) {
     const choices = node('div', undefined, 'actions');
     append(panel, [node('h2', host ? '다음 탐험 방 선택' : '방장의 선택을 기다리는 중')]);
 
+    if (floorMap.floor % 5 === 0) {
+        panel.appendChild(node('p', '특수층 · 몬스터 능력치 ' + (floorMap.floor % 10 === 0 ? 3 : 2) + '배 · 보상 2개'));
+    }
+    choices.className = 'doors';
     for (const room of floorMap.rooms) {
         const control = button('탐험 방 ' + room.index, () => command(() =>
             request(path + '/rooms/select', { floor: floorMap.floor, roomId: room.roomId })));
@@ -301,59 +397,106 @@ function battleActions(battle) {
     else if (battle.availableActions.length === 0)
         message = '쓰러졌습니다. 동료가 승리하면 보상을 선택한 뒤 다음 층에서 부활합니다.';
     append(panel, [node('p', message)]);
-    const actionButtons = node('div', undefined, 'actions');
+    const actionButtons = node('div', null, 'moves');
+    const submit = node('button', '행동을 선택하세요', 'confirm');
+    submit.disabled = true;
 
-    for (const action of ['ATTACK', 'DEFEND', 'COUNTER', 'HEAL']) {
-        const control = button(labels[action], () => command(() =>
-            request('/battles/' + battle.battleId + '/actions', { roundNumber: battle.roundNumber, action })));
-        control.disabled = battle.availableActions.length === 0;
-        append(actionButtons, [control]);
+    function chooseAction(action) {
+        selectedAction = action;
+        for (const move of actionButtons.children) {
+            move.setAttribute('aria-pressed', move.dataset.action === action);
+        }
+        submit.disabled = false;
+        submit.textContent = labels[action] + ' 제출';
     }
-    append(panel, [actionButtons]);
+
+    for (const action of battle.availableActions) {
+        const control = button(labels[action], () => chooseAction(action));
+        control.dataset.action = action;
+        control.setAttribute('aria-pressed', 'false');
+        control.classList.add(action);
+        actionButtons.appendChild(control);
+    }
+    if (battle.availableActions.includes(selectedAction)) chooseAction(selectedAction);
+    submit.addEventListener('click', () => command(() =>
+        request('/battles/' + battle.battleId + '/actions', { roundNumber: battle.roundNumber, action: selectedAction })));
+    panel.classList.add('battle');
+    if (battle.availableActions.length) append(panel, [actionButtons, submit]);
     return panel;
 }
 
-// 필요한 개수를 선택했을 때만 개인 보상 제출을 활성화합니다.
-function reward(path, rewardOffer) {
-    if (rewardFloor !== rewardOffer.floor) {
-        selectedRewardCodes.clear();
-        rewardFloor = rewardOffer.floor;
-    }
-    const panel = node('section', undefined, 'panel');
-    append(panel, [node('h2', '보상 ' + rewardOffer.pickCount + '개 선택'),
-        node('p', '선택 완료 ' + rewardOffer.submittedCount + '/' + rewardOffer.requiredCount, 'muted')]);
-    const save = button('보상 제출', () => command(async () => {
-        const codes = [];
-        for (const code of selectedRewardCodes) codes.push(code);
-        await request(path + '/rewards/select', { floor: rewardOffer.floor, choices: codes });
-    }));
-    function updateSubmitButton() {
-        save.disabled = Boolean(rewardOffer.mySelection) || selectedRewardCodes.size !== rewardOffer.pickCount;
-    }
+const effects = {
+    ATTACK: '공격 시 더 큰 피해를 줍니다.',
+    MAX_HP: '최대 체력이 늘어납니다. 현재 체력은 그대로입니다.',
+    DEFENSE: '공격으로 받는 피해를 줄입니다.',
+    HEAL: '회복 행동으로 더 많은 체력을 회복합니다.',
+    COUNTER_CHANCE: '반격에 성공할 확률이 높아집니다.'
+};
 
-    for (const option of rewardOffer.options) {
-        const label = node('label', undefined, 'choice');
-        const input = node('input');
-        input.type = 'checkbox';
-        input.checked = selectedRewardCodes.has(option.code);
-        if (rewardOffer.mySelection)
-            input.checked = option.code === rewardOffer.mySelection[0] || option.code === rewardOffer.mySelection[1];
-        input.disabled = Boolean(rewardOffer.mySelection);
-        input.addEventListener('change', () => {
-            if (input.checked) selectedRewardCodes.add(option.code);
-            else selectedRewardCodes.delete(option.code);
-            updateSubmitButton();
-        });
-        append(label, [input, node('span', statLabels[option.code] + ' +' + option.amount)]);
-        append(panel, [label]);
+function reward(path, offer, entering) {
+    if (rewardFloor !== offer.floor || offer.mySelection) {
+        selectedRewardCodes.clear();
+        rewardFloor = offer.floor;
+        if (offer.mySelection) {
+            for (const code of offer.mySelection) selectedRewardCodes.add(code);
+        }
     }
-    updateSubmitButton();
-    append(panel, [save]);
+    const panel = node('section', null, entering ? 'rewards entering' : 'rewards');
+    const cards = node('div', null, 'deck');
+    const count = node('p');
+    count.setAttribute('aria-live', 'polite');
+    const save = button('보상 확정', () => command(async () => {
+        const choices = [];
+        for (const code of selectedRewardCodes) choices.push(code);
+        const progress = await request(path + '/rewards/select', { floor: offer.floor, choices });
+        if (progress.floor > offer.floor) {
+            save.disabled = true;
+            save.textContent = '다음 층으로 이동 중…';
+            for (const card of cards.children) card.disabled = true;
+            panel.classList.add('claimed');
+        }
+    }));
+    save.className = 'confirm';
+    function updateSelection() {
+        for (const card of cards.children) {
+            const checked = selectedRewardCodes.has(card.dataset.key);
+            card.setAttribute('aria-pressed', checked);
+            card.disabled = Boolean(offer.mySelection);
+        }
+        save.disabled = Boolean(offer.mySelection) || selectedRewardCodes.size !== offer.pickCount;
+        count.textContent = '획득할 보상을 선택하세요.  ' + selectedRewardCodes.size + ' / ' + offer.pickCount;
+        if (offer.mySelection) {
+            count.textContent = '동료의 보상 선택을 기다리는 중 · ' + offer.submittedCount + ' / ' + offer.requiredCount;
+            save.textContent = '선택 완료';
+        }
+    }
+    for (const option of offer.options) {
+        const code = option.code;
+        const card = button('', () => {
+            if (selectedRewardCodes.has(code)) selectedRewardCodes.delete(code);
+            else {
+                if (offer.pickCount === 1) selectedRewardCodes.clear();
+                if (selectedRewardCodes.size === offer.pickCount) {
+                    count.textContent = '선택한 보상을 하나 해제한 뒤 바꿀 수 있어요.';
+                    return;
+                }
+                selectedRewardCodes.add(code);
+            }
+            updateSelection();
+        });
+        card.dataset.key = code;
+        card.className = 'reward ' + code;
+        const amount = '+' + option.amount + (code === 'COUNTER_CHANCE' ? '%p' : '');
+        append(card, [node('span', null, 'art'), node('strong', statLabels[code] + ' ' + amount), node('small', effects[code])]);
+        cards.appendChild(card);
+    }
+    append(panel, [node('h2', '전투 승리'), count, cards, save]);
+    updateSelection();
     return panel;
 }
 
 function roundLog(lastRound, players, monster) {
-    const panel = node('section', undefined, 'panel');
+    const panel = node('section', undefined, 'panel round-log');
     const names = { monster };
     for (const player of players) names[player.userId] = player.nickname;
     const eventList = node('ul', undefined, 'events');
@@ -383,19 +526,25 @@ async function records(serial) {
         append(nav, [button(text, () => showRecords(mode), mode !== recordMode)]);
     append(panel, [node('h1', '전투기록'), nav]);
 
+    const table = node('table');
+    const heading = node('tr');
+    const ranking = recordMode === 'rankings' || recordMode === 'myRanks';
+    if (ranking) heading.appendChild(node('th', '순위'));
+    append(heading, [node('th', '참가자'), node('th', '도달 층'), node('th', '점수')]);
+    table.appendChild(heading);
     for (const record of recordList.items) {
-        const card = node('article');
-        append(card, [node('h3', (record.rank ? record.rank + '위 · ' : '') + record.score + '점'),
-            node('p', record.participants.map(member => member.nickname).join(' · ') + ' · ' + record.reachedFloor +
-                '층 도달 · ' + record.clearedFloors + '층 클리어', 'muted')]);
-        append(panel, [card]);
+        const row = node('tr');
+        if (ranking) row.appendChild(node('td', record.rank + '위'));
+        for (const player of record.participants) {
+            if (player.userId === currentUserId) row.className = 'mine';
+        }
+        append(row, [node('td', record.participants.map(member => member.nickname).join(' · ')),
+            node('td', record.reachedFloor + '층'), node('td', record.score + '점')]);
+        table.appendChild(row);
     }
-    if (!recordList.items.length) append(panel, [node('p', '전투기록이 없습니다.', 'muted')]);
-    const previous = button('이전', () => { recordPage = recordList.page - 1; loop(); }, true);
-    const next = button('다음', () => { recordPage = recordList.page + 1; loop(); }, true);
-    previous.disabled = recordList.page <= 1;
-    next.disabled = recordList.page * recordList.limit >= recordList.total;
-    append(panel, [previous, next]);
+    if (recordList.items.length) panel.appendChild(table);
+    else panel.appendChild(node('p', '전투 기록이 없습니다.', 'empty'));
+    if (recordList.total > recordList.limit) panel.appendChild(pagination(recordList, number => { recordPage = number; loop(); }));
     render([panel]);
 }
 
