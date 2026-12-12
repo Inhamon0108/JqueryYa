@@ -29,7 +29,7 @@ MySQL이 실행 중이면 서버가 빠진 데이터베이스, 테이블, 기본
 
 ## 테스트
 
-수업의 step5 예제처럼 Mocha의 `describe`와 `it`으로 테스트를 묶고 Supertest와 Chai로 응답을 검증합니다. 라우터 5개의 API 28개를 경로별로 테스트합니다.
+수업의 step5 예제처럼 Mocha의 `describe`와 `it`으로 테스트를 묶고 Supertest와 Chai로 응답을 검증합니다. 라우터 5개의 API 29개를 경로별로 테스트합니다.
 
 ### 실행 명령어
 
@@ -74,7 +74,7 @@ src/
   server.js           DB 자동 준비, HTTP 서버와 정리 작업 시작
   routes/             API 요청 처리
     auth.js           카카오 로그인, 내 정보, 로그아웃, 토큰 갱신
-    lobby.js          대기방 생성, 목록, 참가, 게임 시작
+    lobby.js          대기방 생성, 목록, 참가, 이탈, 게임 시작
     activity.js       활동 상태, 이탈, 지도, 능력치, 보상
     battle.js         몬스터, 전투, 행동 제출, 라운드 결과
     record.js         전적과 랭킹
@@ -109,6 +109,7 @@ Express 라우터에서 입력을 검증하고 Sequelize 모델로 데이터를 
 | 대기방 | POST | `/lobbies` | 대기방 생성 |
 | 대기방 | GET | `/lobbies` | 참가 가능한 대기방 목록 |
 | 대기방 | POST | `/lobbies/:activityId/join` | 대기방 참가 |
+| 대기방 | POST | `/lobbies/:activityId/leave` | 참가자 이탈 또는 방장의 대기방 취소 |
 | 대기방 | POST | `/lobbies/:activityId/start` | 방장 게임 시작 |
 | 활동 | GET | `/activities/:activityId` | 활동 상태 |
 | 활동 | POST | `/activities/:activityId/leave` | 대기방 또는 게임 이탈 |
@@ -130,7 +131,9 @@ Express 라우터에서 입력을 검증하고 Sequelize 모델로 데이터를 
 | 전투기록 | GET | `/records/rankings/me` | 전체 순위를 유지한 내 랭킹 |
 | 전투기록 | GET | `/records/:recordId` | 전적 상세 |
 
-라우터는 5개이며 API는 28개입니다.
+라우터는 5개이며 API는 29개입니다. 인증 5개, 대기방 5개, 활동 7개, 전투 6개, 전투기록 6개입니다.
+
+화면의 ‘나가기’ 버튼은 대기 중에는 `POST /lobbies/:activityId/leave`를 사용합니다. 참가자가 나가면 `LEFT`, 방장이 방을 취소하면 `CANCELLED`를 반환합니다. 이미 게임이 시작됐다면 이 요청은 409로 거부됩니다. 진행 중인 게임에서 나갈 때는 `POST /activities/:activityId/leave`를 사용합니다.
 
 ## 게임 용어
 

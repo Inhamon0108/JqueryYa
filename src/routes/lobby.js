@@ -5,6 +5,8 @@ const { isLoggedIn, loadActivity } = require('./helpers');
 const { id, page, string } = require('../utils/validate');
 const { fault } = require('../utils/fault');
 const { sessionFrom } = require('../game/mappers');
+const { leaveActivity } = require('../game/finish');
+const { conflict } = require('../game/game-session');
 const state = require('../game/state');
 const { activitySummary } = require('../game/views');
 const { maxPlayers } = require('../game/rules');
@@ -95,6 +97,22 @@ router.post('/:activityId/join', async (req, res, next) => {
             await state.save(transaction, gameSession);
 
             return { ...activitySummary(gameSession), playerCount: gameSession.playerCount };
+        });
+
+        res.json({ ok: true, data });
+    } catch (err) {
+        next(err);
+    }
+});
+
+// 게임 시작과 이탈이 겹쳐도 대기방 이탈 요청으로 진행 중인 게임을 끝내지 않습니다.
+router.post('/:activityId/leave', async (req, res, next) => {
+    try {
+        const activityId = id(req.params.activityId, 'activityId');
+        const data = await sequelize.transaction(async transaction => {
+            const gameSession = await loadActivity(activityId, req.user.id, transaction);
+            if (gameSession.status !== 'WAITING') throw conflict();
+            return leaveActivity(gameSession, req.user.id, transaction);
         });
 
         res.json({ ok: true, data });

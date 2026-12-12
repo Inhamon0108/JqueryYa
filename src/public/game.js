@@ -269,7 +269,8 @@ async function activity(serial) {
     } else {
         const lobbyPath = '/lobbies/' + activityId;
         controls.append(button('나가기', () => command(async () => {
-            const result = await request(lobbyPath + '/leave', {});
+            const leavePath = state.status === 'WAITING' ? lobbyPath : path;
+            const result = await request(leavePath + '/leave', {});
             if (result.result !== 'FINISHED') selectActivity(null);
         }), true));
 

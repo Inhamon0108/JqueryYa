@@ -10,7 +10,7 @@ const { runCleanup } = require('../src/game/cleanup');
 
 const routes = {
     '/api/auth': ['GET /kakao', 'GET /kakao/callback', 'GET /me', 'POST /logout', 'POST /refresh'],
-    '/api/lobbies': ['POST /', 'GET /', 'POST /:activityId/join', 'POST /:activityId/start'],
+    '/api/lobbies': ['POST /', 'GET /', 'POST /:activityId/join', 'POST /:activityId/leave', 'POST /:activityId/start'],
     '/api/activities': [
         'GET /:activityId', 'POST /:activityId/leave', 'GET /:activityId/players',
         'GET /:activityId/map', 'POST /:activityId/rooms/select', 'GET /:activityId/rewards',
@@ -27,9 +27,10 @@ const routes = {
 };
 
 describe('API 등록과 인증', () => {
-    it('라우터 등록 - 5개 라우터 및 28개 메서드·경로 검증', () => {
+    it('라우터 등록 - 5개 라우터 및 29개 메서드·경로 검증', () => {
         const routers = app._router.stack.filter(layer => layer.name === 'router');
         assert.lengthOf(routers, 5);
+        assert.lengthOf(Object.values(routes).flat(), 29);
         for (const [prefix, paths] of Object.entries(routes)) {
             const router = routers.find(layer => layer.regexp.test(prefix));
             assert.exists(router);
@@ -199,11 +200,34 @@ describe('API 테스트', function () {
             assert.lengthOf(data(await get(activity, host).expect(200)).players, 2);
         });
 
+        it('대기방 이탈 - 참가 해제, 재참가와 방장 퇴장을 검증한다 (POST /api/lobbies/:activityId/leave)', async () => {
+            const { host, guest, lobby, activity, activityId } = await waitingRoom(true);
+            const leave = lobby + '/leave';
+            await request(app).post('/api' + leave).expect(401);
+            await post('/lobbies/invalid/leave', host).expect(400);
+
+            const left = data(await observe(post(leave, guest), 200, {}));
+            assert.deepEqual(left, { activityId, result: 'LEFT' });
+            assert.isNull(data(await get('/auth/me', guest).expect(200)).activeActivityId);
+            assert.lengthOf(data(await get(activity, host).expect(200)).players, 1);
+            await post(leave, guest).expect(403);
+            await post(lobby + '/join', guest).expect(200);
+
+            const cancelled = data(await observe(post(leave, host), 200, {}));
+            assert.deepEqual(cancelled, { activityId, result: 'CANCELLED' });
+            await post(leave, host).expect(404);
+            for (const user of [host, guest])
+                assert.isNull(data(await get('/auth/me', user).expect(200)).activeActivityId);
+        });
+
         it('게임 시작 - 방장 권한 및 첫 층 준비 검증 (POST /api/lobbies/:activityId/start)', async () => {
-            const { host, guest, lobby, activityId } = await waitingRoom(true);
+            const { host, guest, lobby, activityId, activity } = await waitingRoom(true);
             await observe(post(lobby + '/start', guest), 403, {});
             const started = data(await observe(post(lobby + '/start', host), 200, {}));
             assert.include(started, { activityId, status: 'ROOM_SELECTION', floor: 1 });
+            const rejected = await observe(post(lobby + '/leave', host), 409, {});
+            assert.equal(rejected.body.error.code, 'INVALID_STATE');
+            assert.equal(data(await get(activity, host).expect(200)).status, 'ROOM_SELECTION');
         });
     });
 
