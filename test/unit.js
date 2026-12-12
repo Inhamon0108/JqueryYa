@@ -71,8 +71,8 @@ describe('게임 규칙', () => {
 });
 
 describe('Sequelize 모델', () => {
-    it('Sequelize 모델 - 테이블 15개와 고유 제약 검증', () => {
-        assert.lengthOf(Object.keys(models), 15);
+    it('Sequelize 모델 - 테이블 14개와 고유 제약 검증', () => {
+        assert.lengthOf(Object.keys(models), 14);
         assert.equal(models.Activity.tableName, 'activities');
         assert.equal(models.ActiveMembership.primaryKeyAttribute, 'user_id');
         assert.isTrue(models.Record.getAttributes().activity_id.unique);

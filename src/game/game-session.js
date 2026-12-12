@@ -35,7 +35,7 @@ class GameSession {
         if (this.hostId !== userId) throw fault('HOST_ONLY', '방장만 실행할 수 있습니다.');
     }
 
-    #addPlayer(userId, joinOrder, now) {
+    addPlayer(userId, joinOrder, now) {
         const player = new Player({ userId, joinOrder, lastSeenAt: new Date(now) });
         this.players.push(player);
         this.changes.added = player;
@@ -43,7 +43,7 @@ class GameSession {
 
     open(now) {
         if (this.status !== 'WAITING' || this.players.length) throw conflict();
-        this.#addPlayer(this.hostId, 1, now);
+        this.addPlayer(this.hostId, 1, now);
     }
 
     joinLobby(userId, now) {
@@ -52,7 +52,7 @@ class GameSession {
         if (this.member(userId))
             throw fault('ALREADY_IN_ACTIVITY', '이미 참가 중인 활동이 있습니다.');
 
-        this.#addPlayer(userId, this.playerCount + 1, now);
+        this.addPlayer(userId, this.playerCount + 1, now);
         this.change({ playerCount: this.playerCount + 1 });
     }
 

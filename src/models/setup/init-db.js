@@ -4,7 +4,8 @@ const { database, connect, sequelize } = require('../database');
 async function init() {
     const server = connect(null);
     try {
-        await server.getQueryInterface().createDatabase(database);
+        if (!/^[A-Za-z0-9_]+$/.test(database)) throw Error('DB 이름을 확인하세요.');
+        await server.query('CREATE DATABASE IF NOT EXISTS `' + database + '`');
     } finally {
         await server.close();
     }

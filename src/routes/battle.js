@@ -1,5 +1,6 @@
+const inOrder = require('../game/order');
 const express = require('express');
-const { sequelize, Monster, Battle, Round } = require('../models');
+const { Monster, Battle, Round } = require('../models');
 const { isLoggedIn, loadActivity } = require('./helpers');
 const { id, integer, choice, string } = require('../utils/validate');
 const { fault } = require('../utils/fault');
@@ -13,14 +14,14 @@ const state = require('../game/state');
 const router = express.Router();
 router.use(isLoggedIn);
 
-// 전투의 활동 행을 먼저 잠근 다음 전투 소속을 다시 확인합니다.
-async function loadBattle(battleId, userId, transaction) {
-    const row = await Battle.findByPk(battleId, { attributes: ['activity_id'], transaction });
+// 전투의 활동과 참가 권한을 확인합니다.
+async function loadBattle(battleId, userId) {
+    const row = await Battle.findByPk(battleId, { attributes: ['activity_id'] });
     if (!row) throw fault('NOT_FOUND', '전투를 찾을 수 없습니다.');
 
-    const gameSession = await loadActivity(String(row.activity_id), userId, transaction);
+    const gameSession = await loadActivity(String(row.activity_id), userId);
     const battle = battleFrom(
-        await Battle.findOne({ where: { id: battleId, activity_id: gameSession.id }, transaction })
+        await Battle.findOne({ where: { id: battleId, activity_id: gameSession.id } })
     );
     if (!battle) throw fault('NOT_FOUND', '전투를 찾을 수 없습니다.');
     return { gameSession, battle };
@@ -60,8 +61,8 @@ router.get('/active', async (req, res, next) => {
     try {
         const activityId = id(req.query.activityId, 'activityId');
 
-        const data = await sequelize.transaction(async transaction => {
-            const gameSession = await loadActivity(activityId, req.user.id, transaction);
+        const data = await inOrder(async () => {
+            const gameSession = await loadActivity(activityId, req.user.id);
             return gameSession.status === 'IN_BATTLE'
                 ? { battleId: gameSession.currentBattleId, activityId }
                 : { battleId: null };
@@ -78,12 +79,11 @@ router.get('/:battleId', async (req, res, next) => {
     try {
         const battleId = id(req.params.battleId, 'battleId');
 
-        const data = await sequelize.transaction(async transaction => {
-            const { gameSession, battle } = await loadBattle(battleId, req.user.id, transaction);
+        const data = await inOrder(async () => {
+            const { gameSession, battle } = await loadBattle(battleId, req.user.id);
             const round = roundFrom(
                 await Round.findOne({
-                    where: { battle_id: battleId, round_number: battle.roundNumber },
-                    transaction
+                    where: { battle_id: battleId, round_number: battle.roundNumber }
                 })
             );
 
@@ -103,12 +103,11 @@ router.post('/:battleId/actions', async (req, res, next) => {
         const roundNumber = integer(req.body?.roundNumber, 'roundNumber');
         const action = choice(req.body?.action, actions, 'action');
 
-        const data = await sequelize.transaction(async transaction => {
-            const { gameSession, battle } = await loadBattle(battleId, req.user.id, transaction);
+        const data = await inOrder(async () => {
+            const { gameSession, battle } = await loadBattle(battleId, req.user.id);
             const round = roundFrom(
                 await Round.findOne({
-                    where: { battle_id: battleId, round_number: roundNumber },
-                    transaction
+                    where: { battle_id: battleId, round_number: roundNumber }
                 })
             );
 
@@ -123,9 +122,9 @@ router.post('/:battleId/actions', async (req, res, next) => {
             );
             if (Object.hasOwn(transition, 'replay')) return transition.replay;
 
-            await recordFinished(gameSession, transaction);
+            await recordFinished(gameSession);
             const result = actionView(gameSession, battle, round, transition);
-            await state.save(transaction, gameSession, {
+            await state.save(gameSession, {
                 roundResult: round.resolvedAt ? result : null
             });
 
@@ -144,11 +143,10 @@ router.get('/:battleId/rounds/:roundNumber', async (req, res, next) => {
         const battleId = id(req.params.battleId, 'battleId');
         const roundNumber = integer(req.params.roundNumber, 'roundNumber');
 
-        const data = await sequelize.transaction(async transaction => {
-            await loadBattle(battleId, req.user.id, transaction);
+        const data = await inOrder(async () => {
+            await loadBattle(battleId, req.user.id);
             const round = await Round.findOne({
-                where: { battle_id: battleId, round_number: roundNumber },
-                transaction
+                where: { battle_id: battleId, round_number: roundNumber }
             });
             if (!round) throw fault('NOT_FOUND', '라운드를 찾을 수 없습니다.');
             if (!round.resolved_at) throw fault('ROUND_PENDING', '라운드 처리 대기 중입니다.');

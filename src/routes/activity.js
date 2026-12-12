@@ -1,5 +1,6 @@
+const inOrder = require('../game/order');
 const express = require('express');
-const { sequelize, Profile, Room, Monster, Reward } = require('../models');
+const { Profile, Room, Monster, Reward } = require('../models');
 const { isLoggedIn, loadActivity } = require('./helpers');
 const { id, integer } = require('../utils/validate');
 const { activitySummary, activityView, playersView } = require('../game/views');
@@ -13,10 +14,9 @@ const generateRooms = require('../game/map-generator');
 const router = express.Router();
 router.use(isLoggedIn);
 
-async function namesFor(gameSession, transaction) {
+async function namesFor(gameSession) {
     const rows = await Profile.findAll({
-        where: { user_id: gameSession.players.map(player => player.userId) },
-        transaction
+        where: { user_id: gameSession.players.map(player => player.userId) }
     });
 
     return new Map(rows.map(row => [String(row.user_id), row.nickname]));
@@ -27,12 +27,12 @@ router.get('/:activityId', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await sequelize.transaction(async transaction => {
-            const gameSession = await loadActivity(activityId, req.user.id, transaction, {
+        const data = await inOrder(async () => {
+            const gameSession = await loadActivity(activityId, req.user.id, {
                 allowLobbySpectators: true
             });
 
-            return activityView(gameSession, await namesFor(gameSession, transaction));
+            return activityView(gameSession, await namesFor(gameSession));
         });
 
         res.json({ ok: true, data });
@@ -46,10 +46,10 @@ router.post('/:activityId/leave', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await sequelize.transaction(async transaction => {
-            const gameSession = await loadActivity(activityId, req.user.id, transaction);
+        const data = await inOrder(async () => {
+            const gameSession = await loadActivity(activityId, req.user.id);
 
-            return leaveActivity(gameSession, req.user.id, transaction);
+            return leaveActivity(gameSession, req.user.id);
         });
 
         res.json({ ok: true, data });
@@ -63,11 +63,11 @@ router.get('/:activityId/players', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await sequelize.transaction(async transaction => {
-            const gameSession = await loadActivity(activityId, req.user.id, transaction);
+        const data = await inOrder(async () => {
+            const gameSession = await loadActivity(activityId, req.user.id);
             if (gameSession.status === 'FINISHED') throw conflict();
 
-            return { players: playersView(gameSession, await namesFor(gameSession, transaction)) };
+            return { players: playersView(gameSession, await namesFor(gameSession)) };
         });
 
         res.json({ ok: true, data });
@@ -81,15 +81,14 @@ router.get('/:activityId/map', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await sequelize.transaction(async transaction => {
-            const gameSession = await loadActivity(activityId, req.user.id, transaction);
+        const data = await inOrder(async () => {
+            const gameSession = await loadActivity(activityId, req.user.id);
             if (!gameSession.floor || gameSession.status === 'FINISHED') throw conflict();
 
             const rows = await Room.findAll({
                 where: { activity_id: activityId, floor: gameSession.floor },
                 order: [['room_index', 'ASC']],
-                attributes: ['id', 'room_index'],
-                transaction
+                attributes: ['id', 'room_index']
             });
 
             return {
@@ -113,18 +112,17 @@ router.post('/:activityId/rooms/select', async (req, res, next) => {
         const floor = integer(req.body?.floor, 'floor');
         const roomId = id(req.body?.roomId, 'roomId');
 
-        const data = await sequelize.transaction(async transaction => {
-            const gameSession = await loadActivity(activityId, req.user.id, transaction);
+        const data = await inOrder(async () => {
+            const gameSession = await loadActivity(activityId, req.user.id);
             gameSession.requireRoomSelection(req.user.id, floor);
 
             const room = roomFrom(
                 await Room.findOne({
-                    where: { id: roomId, activity_id: activityId, floor },
-                    transaction
+                    where: { id: roomId, activity_id: activityId, floor }
                 })
             );
             const monster = room
-                ? monsterFrom(await Monster.findByPk(room.monsterId, { transaction }))
+                ? monsterFrom(await Monster.findByPk(room.monsterId))
                 : null;
 
             const battle = gameSession.selectRoom(
@@ -132,7 +130,7 @@ router.post('/:activityId/rooms/select', async (req, res, next) => {
                 floor,
                 room ? { ...room, monster } : null
             );
-            await state.save(transaction, gameSession);
+            await state.save(gameSession);
 
             return { ...activitySummary(gameSession), battleId: battle.id, floor };
         });
@@ -148,14 +146,13 @@ router.get('/:activityId/rewards', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await sequelize.transaction(async transaction => {
-            const gameSession = await loadActivity(activityId, req.user.id, transaction);
+        const data = await inOrder(async () => {
+            const gameSession = await loadActivity(activityId, req.user.id);
             gameSession.requireFloor('REWARD_SELECTION');
 
             const reward = rewardFrom(
                 await Reward.findOne({
-                    where: { activity_id: activityId, floor: gameSession.floor },
-                    transaction
+                    where: { activity_id: activityId, floor: gameSession.floor }
                 })
             );
 
@@ -181,14 +178,13 @@ router.post('/:activityId/rewards/select', async (req, res, next) => {
         const activityId = id(req.params.activityId, 'activityId');
         const floor = integer(req.body?.floor, 'floor');
 
-        const data = await sequelize.transaction(async transaction => {
-            const gameSession = await loadActivity(activityId, req.user.id, transaction);
+        const data = await inOrder(async () => {
+            const gameSession = await loadActivity(activityId, req.user.id);
             gameSession.requireFloor('REWARD_SELECTION', floor);
 
             const reward = rewardFrom(
                 await Reward.findOne({
-                    where: { activity_id: activityId, floor: floor },
-                    transaction
+                    where: { activity_id: activityId, floor: floor }
                 })
             );
 
@@ -201,8 +197,7 @@ router.post('/:activityId/rewards/select', async (req, res, next) => {
             if (complete) {
                 const catalogue = await Monster.findAll({
                     order: [['id', 'ASC']],
-                    attributes: ['id', 'name'],
-                    transaction
+                    attributes: ['id', 'name']
                 });
 
                 gameSession.advanceFloor(
@@ -211,7 +206,7 @@ router.post('/:activityId/rewards/select', async (req, res, next) => {
                     Date.now
                 );
             }
-            await state.save(transaction, gameSession);
+            await state.save(gameSession);
 
             const result = { accepted: true, status: gameSession.status, floor: gameSession.floor };
             return complete ? { ...result, stage: stageOf(gameSession.floor) } : result;

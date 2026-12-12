@@ -3,7 +3,6 @@ const User = require('./user');
 const Profile = require('./profile');
 const Role = require('./role');
 const UserRole = require('./user-role');
-const RefreshToken = require('./refresh-token');
 const Monster = require('./monster');
 const Activity = require('./activity');
 const ActivityPlayer = require('./activity-player');
@@ -21,7 +20,6 @@ const models = {
     Profile,
     Role,
     UserRole,
-    RefreshToken,
     Monster,
     Activity,
     ActivityPlayer,

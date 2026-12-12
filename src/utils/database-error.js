@@ -1,7 +1,7 @@
 const { UniqueConstraintError } = require('sequelize');
 const { fault } = require('./fault');
 
-// 드라이버의 오류는 트랜잭션이 롤백된 뒤 공개 오류 의미로 변환합니다.
+// 드라이버의 오류는 공개 오류 의미로 변환합니다.
 function mapDatabaseError(err) {
     const code = err.original?.code;
     if (code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT')

@@ -1,6 +1,7 @@
+const inOrder = require('../game/order');
 const express = require('express');
 const { Op } = require('sequelize');
-const { sequelize, Activity, ActiveMembership, Profile, Monster } = require('../models');
+const { Activity, ActivityPlayer, ActiveMembership, Profile, Monster } = require('../models');
 const { isLoggedIn, loadActivity } = require('./helpers');
 const { id, page, string } = require('../utils/validate');
 const { fault } = require('../utils/fault');
@@ -25,24 +26,25 @@ router.route('/')
                     ? undefined
                     : string(req.body.name, { key: 'name', min: 1, max: 40 });
 
-            const data = await sequelize.transaction(async transaction => {
-                const profile = await Profile.findByPk(req.user.id, { transaction });
+            const data = await inOrder(async () => {
+                const profile = await Profile.findByPk(req.user.id);
                 const fallback =
                     [...(profile?.nickname || '플레이어')].slice(0, 36).join('') + '의 방';
-                if (await ActiveMembership.findByPk(req.user.id, { transaction }))
+                if (await ActiveMembership.findByPk(req.user.id))
                     throw fault('ALREADY_IN_ACTIVITY', '이미 참가 중인 활동이 있습니다.');
 
                 const row = await Activity.create(
-                    { host_id: req.user.id, name: name ?? fallback },
-                    { transaction }
+                    { host_id: req.user.id, name: name ?? fallback }
                 );
                 const gameSession = sessionFrom(row);
-                await ActiveMembership.create(
-                    { activity_id: row.id, user_id: req.user.id },
-                    { transaction }
-                );
-                gameSession.open(Date.now());
-                await state.save(transaction, gameSession);
+                try {
+                    await ActiveMembership.create({ activity_id: row.id, user_id: req.user.id });
+                    gameSession.open(Date.now());
+                    await state.save(gameSession);
+                } catch (err) {
+                    await Activity.destroy({ where: { id: row.id } });
+                    throw err;
+                }
 
                 return activitySummary(gameSession);
             });
@@ -82,19 +84,23 @@ router.post('/:activityId/join', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await sequelize.transaction(async transaction => {
-            const gameSession = await state.lockSession(transaction, activityId);
+        const data = await inOrder(async () => {
+            const gameSession = await state.loadSession(activityId);
             if (!gameSession) throw fault('NOT_FOUND', '활동을 찾을 수 없습니다.');
 
             gameSession.joinLobby(req.user.id, Date.now());
-            if (await ActiveMembership.findByPk(req.user.id, { transaction }))
+            if (await ActiveMembership.findByPk(req.user.id))
                 throw fault('ALREADY_IN_ACTIVITY', '이미 참가 중인 활동이 있습니다.');
 
-            await ActiveMembership.create(
-                { activity_id: activityId, user_id: req.user.id },
-                { transaction }
-            );
-            await state.save(transaction, gameSession);
+            const where = { activity_id: activityId, user_id: req.user.id };
+            await ActiveMembership.create(where);
+            try {
+                await state.save(gameSession);
+            } catch (err) {
+                await ActivityPlayer.destroy({ where });
+                await ActiveMembership.destroy({ where });
+                throw err;
+            }
 
             return { ...activitySummary(gameSession), playerCount: gameSession.playerCount };
         });
@@ -109,10 +115,10 @@ router.post('/:activityId/join', async (req, res, next) => {
 router.post('/:activityId/leave', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
-        const data = await sequelize.transaction(async transaction => {
-            const gameSession = await loadActivity(activityId, req.user.id, transaction);
+        const data = await inOrder(async () => {
+            const gameSession = await loadActivity(activityId, req.user.id);
             if (gameSession.status !== 'WAITING') throw conflict();
-            return leaveActivity(gameSession, req.user.id, transaction);
+            return leaveActivity(gameSession, req.user.id);
         });
 
         res.json({ ok: true, data });
@@ -126,14 +132,13 @@ router.post('/:activityId/start', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
 
-        const data = await sequelize.transaction(async transaction => {
-            const gameSession = await loadActivity(activityId, req.user.id, transaction);
+        const data = await inOrder(async () => {
+            const gameSession = await loadActivity(activityId, req.user.id);
             gameSession.requireStart(req.user.id);
 
             const catalogue = await Monster.findAll({
                 order: [['id', 'ASC']],
-                attributes: ['id', 'name'],
-                transaction
+                attributes: ['id', 'name']
             });
 
             gameSession.startGame(
@@ -141,7 +146,7 @@ router.post('/:activityId/start', async (req, res, next) => {
                 floor => generateRooms(floor, catalogue, Math.random),
                 Date.now
             );
-            await state.save(transaction, gameSession);
+            await state.save(gameSession);
 
             return { ...activitySummary(gameSession), floor: 1, stage: 1, score: 0 };
         });

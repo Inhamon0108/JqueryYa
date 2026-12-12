@@ -12,8 +12,8 @@ const statuses = { WAITING: '대기방', ROOM_SELECTION: '방 선택', IN_BATTLE
     REWARD_SELECTION: '보상 선택', FINISHED: '탐험 종료' };
 const reasons = { DEFEAT: '패배', PLAYER_LEFT: '참가자 이탈', DISCONNECTED: '연결 종료' };
 const prefixes = { all: '/records', me: '/records/me', rankings: '/records/rankings', myRanks: '/records/rankings/me' };
-let activityId, version = -1, poll, generation = 0, refresh, busy = false, screen = 'play';
-let currentUserId = null, authRevision = 0;
+let activityId, version = -1, poll, generation = 0, busy = false, screen = 'play';
+let currentUserId = null;
 let lastSignature = '', renderedPhase = '', recordMode = 'me', recordPage = 1;
 const selected = new Set();
 
@@ -55,38 +55,17 @@ async function raw(path, body) {
     return result.data;
 }
 
-// 동시에 여러 요청이 만료되면 브라우저 세션 갱신을 공유합니다.
 async function request(path, body) {
-    const started = authRevision;
     try {
         return await raw(path, body);
     } catch (err) {
-        if (err.status !== 401) throw err;
-
-        if (started === authRevision) {
-            refresh ??= raw('/auth/refresh', {})
-                .then(() => { authRevision++; })
-                .finally(() => { refresh = null; });
-
-            try {
-                await refresh;
-            } catch (failure) {
-                if (failure.status !== 401) throw failure;
-                if (!currentUserId) throw err;
-            }
+        if (err.status === 401 && currentUserId) {
+            pause();
+            showAccount(null);
+            selectActivity(null);
+            notice('로그인 세션이 만료되었습니다.', true);
         }
-
-        try {
-            return await raw(path, body);
-        } catch (failure) {
-            if (failure.status === 401 && currentUserId) {
-                pause();
-                showAccount(null);
-                selectActivity(null);
-                notice('로그인 세션이 만료되었습니다.', true);
-            }
-            throw failure;
-        }
+        throw err;
     }
 }
 
@@ -397,6 +376,13 @@ async function records(serial) {
     view.replaceChildren(panel);
 }
 
+$('#rename').addEventListener('click', () => command(async () => {
+    const nickname = prompt('새 닉네임을 입력하세요. (1~40자)', $('#identity').textContent);
+    if (nickname === null) return;
+    const result = await request('/auth/update', { nickname });
+    $('#identity').textContent = result.nickname;
+}));
+
 // 로그아웃은 서버에서 활동 이탈과 세션 폐기가 끝난 뒤 화면에 반영합니다.
 $('#logout').addEventListener('click', () => command(async () => {
     await request('/auth/logout', {});
@@ -410,7 +396,6 @@ const messages = {
     config: '서버의 카카오 로그인 설정을 확인하세요.',
     state: '로그인 상태가 만료되었습니다. 카카오로 다시 로그인하세요.',
     failed: '카카오 로그인에 실패했습니다. 앱 설정을 확인하고 다시 시도하세요.',
-    blocked: '사용할 수 없는 게임 계정입니다.',
     cancelled: '카카오 로그인을 취소했습니다.'
 };
 const page = new URL(location.href);

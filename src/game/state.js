@@ -2,78 +2,73 @@ const models = require('../models');
 const { sessionFrom, activityTo, statsTo } = require('./mappers');
 
 // 게임 상태의 복원과 변경분 저장을 여러 API에서 공유합니다.
-async function lockSession(transaction, id, { includePlayers = true } = {}) {
+async function loadSession(id, { includePlayers = true } = {}) {
     const { Activity, ActivityPlayer } = models;
-    const row = await Activity.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
+    const row = await Activity.findByPk(id);
     if (!row) return null;
 
     const players = includePlayers
         ? await ActivityPlayer.findAll({
               where: { activity_id: id },
-              order: [['join_order', 'ASC']],
-              transaction
+              order: [['join_order', 'ASC']]
           })
         : [];
     return sessionFrom(row, players);
 }
 
 // 루트가 결정한 변경을 적용하며 이전 방·라운드 전체를 다시 저장하지 않습니다.
-async function save(transaction, gameSession, { roundResult = null } = {}) {
+async function save(gameSession, { roundResult = null } = {}) {
     const { Activity, ActivityPlayer, Room } = models;
     const activityId = gameSession.id;
     const { changes } = gameSession;
     const where = { activity_id: activityId };
 
     if (changes.deleteSession) {
-        await Activity.destroy({ where: { id: activityId }, transaction });
+        await Activity.destroy({ where: { id: activityId } });
         return gameSession;
     }
 
     if (changes.added) {
         const { userId, joinOrder, lastSeenAt } = changes.added;
         await ActivityPlayer.create(
-            { ...where, user_id: userId, join_order: joinOrder, last_seen_at: lastSeenAt },
-            { transaction }
+            { ...where, user_id: userId, join_order: joinOrder, last_seen_at: lastSeenAt }
         );
     }
     if (changes.removed) {
         await ActivityPlayer.destroy({
-            where: { ...where, user_id: changes.removed },
-            transaction
+            where: { ...where, user_id: changes.removed }
         });
     }
     for (const [userId, stats] of changes.players) {
         await ActivityPlayer.update(statsTo(stats), {
-            where: { ...where, user_id: userId },
-            transaction
+            where: { ...where, user_id: userId }
         });
     }
 
-    await saveBattle(transaction, gameSession, roundResult);
-    await saveReward(transaction, activityId, changes);
+    await saveBattle(gameSession, roundResult);
+    await saveReward(activityId, changes);
     if (changes.rooms) {
-        await Room.bulkCreate(
-            changes.rooms.map(room => ({
+        for (const room of changes.rooms) {
+            await Room.create({
                 ...where,
                 floor: room.floor,
                 room_index: room.index,
                 monster_id: room.monsterId,
                 multiplier_units: room.multiplierUnits
-            })),
-            { transaction }
-        );
+            });
+        }
     }
-    if (changes.purgeDetails) await purgeDetails(transaction, activityId);
+    if (changes.purgeDetails) await purgeDetails(activityId);
     if (Object.keys(changes.state).length) {
         await Activity.update(activityTo(changes.state), {
-            where: { id: activityId },
-            transaction
+            where: { id: activityId }
         });
     }
+    if (changes.finished) await models.ActiveMembership.destroy({ where });
     return gameSession;
 }
 
-async function saveBattle(transaction, gameSession, result) {
+async function saveBattle(gameSession, result) {
     const { Battle, Round } = models;
     const { newBattle, battle, round, nextRound, cancelBattleId } = gameSession.changes;
     const current = newBattle ?? battle;
@@ -87,8 +82,7 @@ async function saveBattle(transaction, gameSession, result) {
                 multiplier_units: newBattle.multiplierUnits,
                 monster_state: newBattle.monster,
                 player_state: newBattle.players
-            },
-            { transaction }
+            }
         );
         newBattle.id = String(row.id);
         gameSession.linkBattle(newBattle.id);
@@ -101,7 +95,7 @@ async function saveBattle(transaction, gameSession, result) {
                 round_number: battle.roundNumber,
                 ended_at: battle.endedAt
             },
-            { where: { id: battle.id }, transaction }
+            { where: { id: battle.id } }
         );
     }
 
@@ -109,8 +103,7 @@ async function saveBattle(transaction, gameSession, result) {
         const values = { actions: round.actions };
         if (round.resolvedAt) Object.assign(values, { result, resolved_at: round.resolvedAt });
         await Round.update(values, {
-            where: { battle_id: gameSession.currentBattleId, round_number: round.number },
-            transaction
+            where: { battle_id: gameSession.currentBattleId, round_number: round.number }
         });
     }
     if (nextRound) {
@@ -120,19 +113,18 @@ async function saveBattle(transaction, gameSession, result) {
                 round_number: nextRound.number,
                 expected_users: nextRound.expectedUsers,
                 actions: {}
-            },
-            { transaction }
+            }
         );
     }
     if (cancelBattleId) {
         await Battle.update(
             { status: 'CANCELLED', ended_at: gameSession.endedAt },
-            { where: { id: cancelBattleId, status: 'ACTIVE' }, transaction }
+            { where: { id: cancelBattleId, status: 'ACTIVE' } }
         );
     }
 }
 
-async function saveReward(transaction, activityId, { newReward, reward }) {
+async function saveReward(activityId, { newReward, reward }) {
     const { Reward } = models;
     if (newReward) {
         await Reward.create(
@@ -142,32 +134,31 @@ async function saveReward(transaction, activityId, { newReward, reward }) {
                 pick_count: newReward.pickCount,
                 options: newReward.options,
                 selections: {}
-            },
-            { transaction }
+            }
         );
     }
     if (reward) {
         await Reward.update(
             { selections: reward.selections, completed_at: reward.completedAt },
-            { where: { activity_id: activityId, floor: reward.floor }, transaction }
+            { where: { activity_id: activityId, floor: reward.floor } }
         );
     }
 }
 
-async function purgeDetails(transaction, activityId) {
+async function purgeDetails(activityId) {
     const { Battle, Round, Reward, Room, ActivityPlayer } = models;
     const where = { activity_id: activityId };
-    const battles = await Battle.findAll({ where, attributes: ['id'], transaction });
-    await Round.destroy({ where: { battle_id: battles.map(battle => battle.id) }, transaction });
+    const battles = await Battle.findAll({ where, attributes: ['id'] });
+    await Round.destroy({ where: { battle_id: battles.map(battle => battle.id) } });
     await Battle.update(
         { monster_state: null, player_state: null, room_id: null },
-        { where, transaction }
+        { where }
     );
-    for (const model of [Reward, Room, ActivityPlayer]) await model.destroy({ where, transaction });
+    for (const model of [Reward, Room, ActivityPlayer]) await model.destroy({ where });
 }
 
 module.exports = {
-    lockSession,
+    loadSession,
     save,
     saveBattle,
     saveReward,

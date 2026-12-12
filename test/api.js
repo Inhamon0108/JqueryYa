@@ -1,15 +1,15 @@
 const assert = require('chai').assert;
 const request = require('supertest');
 const {
-    app, models, kakao, prepareDatabase, removeDatabase, data, get, post,
-    kakaoStart, callback, loginState, nextCode, credentials, login,
+    app, models, prepareDatabase, removeDatabase, data, get, post,
+    kakaoStart, callback, loginState, nextCode, login,
     waitingRoom, exploration, roomInput, battle, easyBattle, wonBattle, finishedGame
 } = require('./support/api');
 const { rewards } = require('../src/game/rules');
 const { runCleanup } = require('../src/game/cleanup');
 
 const routes = {
-    '/api/auth': ['GET /kakao', 'GET /kakao/callback', 'GET /me', 'POST /logout', 'POST /refresh'],
+    '/api/auth': ['GET /kakao', 'GET /kakao/callback', 'GET /me', 'POST /logout', 'POST /update'],
     '/api/lobbies': ['POST /', 'GET /', 'POST /:activityId/join', 'POST /:activityId/leave', 'POST /:activityId/start'],
     '/api/activities': [
         'GET /:activityId', 'POST /:activityId/leave', 'GET /:activityId/players',
@@ -27,24 +27,6 @@ const routes = {
 };
 
 describe('API 등록과 인증', () => {
-    it('라우터 등록 - 5개 라우터 및 29개 메서드·경로 검증', () => {
-        const routers = app._router.stack.filter(layer => layer.name === 'router');
-        assert.lengthOf(routers, 5);
-        assert.lengthOf(Object.values(routes).flat(), 29);
-        for (const [prefix, paths] of Object.entries(routes)) {
-            const router = routers.find(layer => layer.regexp.test(prefix));
-            assert.exists(router);
-            const actual = router.handle.stack
-                .filter(layer => layer.route)
-                .flatMap(({ route }) =>
-                    Object.keys(route.methods).map(
-                        method => method.toUpperCase() + ' ' + route.path
-                    )
-                );
-            assert.deepEqual(actual.sort(), [...paths].sort());
-        }
-    });
-
     for (const path of [
         '/api/auth/me', '/api/lobbies', '/api/activities/1', '/api/battles/monsters', '/api/records'
     ]) {
@@ -63,9 +45,9 @@ describe('API 등록과 인증', () => {
         await request(app).get('/api/unknown').expect(404);
     });
 
-    it('요청 본문 - 잘못된 JSON의 400 응답 검증 (POST /api/auth/refresh)', async () => {
+    it('요청 본문 - 잘못된 JSON의 400 응답 검증 (POST /api/auth/update)', async () => {
         await request(app)
-            .post('/api/auth/refresh')
+            .post('/api/auth/update')
             .set('Content-Type', 'application/json')
             .send('{')
             .expect(400);
@@ -75,7 +57,7 @@ describe('API 등록과 인증', () => {
         await request(app)
             .get('/api/auth/kakao/callback')
             .query({ code: 'fake', state: 'wrong' })
-            .expect(303)
+            .expect(302)
             .expect('Location', '/?login=state');
     });
 });
@@ -117,25 +99,39 @@ describe('API 테스트', function () {
         return response;
     }
 
+    it('라우터 5개의 29개 메서드와 경로를 HTTP 요청으로 확인한다', async () => {
+        const { agent } = await login();
+        assert.lengthOf(Object.keys(routes), 5);
+        assert.lengthOf(Object.values(routes).flat(), 29);
+        for (const [prefix, paths] of Object.entries(routes)) {
+            for (const entry of paths) {
+                const [method, path] = entry.split(' ');
+                const url = prefix + path.replace(/:\w+/g, '1');
+                const response = await agent.options(url).expect(200);
+                assert.include(response.headers.allow.split(/, */), method, entry);
+            }
+        }
+    });
+
     describe('인증', () => {
         it('카카오 로그인 - 인가 URL 및 state 생성 검증 (GET /api/auth/kakao)', async () => {
             const response = await observe(kakaoStart(request.agent(app)), 302);
             assert.equal(new URL(response.headers.location).hostname, 'kauth.kakao.com');
-            assert.match(loginState(response), /^[a-f0-9]{64}$/);
+            assert.isNotEmpty(loginState(response));
         });
 
         it('카카오 콜백 - 계정·세션 생성 및 중복 방지 검증 (GET /api/auth/kakao/callback)', async () => {
             const agent = request.agent(app);
             const state = loginState(await kakaoStart(agent).expect(302));
             const input = { code: nextCode(), state };
-            const response = await observe(callback(agent, input), 303, input);
+            const response = await observe(callback(agent, input), 302, input);
             assert.equal(response.headers.location, '/');
 
-            const user = credentials(agent, response);
+            const me = data(await agent.get('/api/auth/me').expect(200));
+            assert.equal(me.nickname, input.code);
             await login(input.code);
+            await callback(agent, input).expect(302).expect('Location', '/?login=state');
             assert.equal(await models.User.count({ where: { kakao_id: input.code } }), 1);
-            const session = await models.RefreshToken.findByPk(user.sessionId);
-            assert.match(session.token_hash, /^[a-f0-9]{64}$/);
         });
 
         it('내 계정 조회 - 로그인 사용자와 활동 정보 검증 (GET /api/auth/me)', async () => {
@@ -150,24 +146,23 @@ describe('API 테스트', function () {
         it('로그아웃 - 활동 이탈 및 세션 폐기 검증 (POST /api/auth/logout)', async () => {
             const { host, activityId } = await exploration();
             const query = host.agent.post('/api/auth/logout')
-                .set('Origin', kakao.origin)
                 .set('X-AIAIA-Request', '1');
             assert.isTrue(data(await observe(query, 200)).loggedOut);
             assert.equal((await models.Activity.findByPk(activityId)).status, 'FINISHED');
-            assert.isNotNull((await models.RefreshToken.findByPk(host.sessionId)).revoked_at);
             await get('/auth/me', host).expect(401);
         });
 
-        it('토큰 갱신 - 출처 검증 및 쿠키 교체 검증 (POST /api/auth/refresh)', async () => {
+        it('닉네임 수정 - 본인 정보 수정과 입력 검증 (POST /api/auth/update)', async () => {
             const user = await login();
-            await observe(user.agent.post('/api/auth/refresh'), 403);
-            const query = user.agent.post('/api/auth/refresh')
-                .set('Origin', kakao.origin)
-                .set('X-AIAIA-Request', '1');
-            assert.isTrue(data(await observe(query, 200)).refreshed);
-            await get('/auth/me', user).expect(401);
-            const me = data(await user.agent.get('/api/auth/me').expect(200));
-            assert.equal(me.userId, user.id);
+            await request(app).post('/api/auth/update').expect(401);
+            await user.agent.post('/api/auth/update').expect(403);
+            await post('/auth/update', user, { nickname: '   ' }).expect(400);
+            await post('/auth/update', user, { nickname: '가'.repeat(41) }).expect(400);
+            const input = { nickname: '탐험가', userId: '999999' };
+            const result = data(await observe(post('/auth/update', user, input), 200, input));
+            assert.equal(result.nickname, input.nickname);
+            const me = data(await get('/auth/me', user).expect(200));
+            assert.include(me, { userId: user.id, nickname: input.nickname });
         });
     });
 
@@ -211,6 +206,14 @@ describe('API 테스트', function () {
             assert.isNull(data(await get('/auth/me', guest).expect(200)).activeActivityId);
             assert.lengthOf(data(await get(activity, host).expect(200)).players, 1);
             await post(leave, guest).expect(403);
+            const create = models.ActivityPlayer.create;
+            models.ActivityPlayer.create = async () => { throw Error('참가자 저장 오류'); };
+            try {
+                await post(lobby + '/join', guest).expect(500);
+            } finally {
+                models.ActivityPlayer.create = create;
+            }
+            assert.isNull(await models.ActiveMembership.findByPk(guest.id));
             await post(lobby + '/join', guest).expect(200);
 
             const cancelled = data(await observe(post(leave, host), 200, {}));
@@ -451,20 +454,34 @@ describe('API 테스트', function () {
     });
 
     describe('게임 기록 보호', () => {
-        it('전적 저장 오류 - 이탈과 멤버십 롤백 검증', async () => {
+        it('전적 생성 실패 시 전투와 참가 정보 유지 검증', async () => {
             const game = await battle(true);
-            models.Record.addHook('beforeCreate', 'fail-test', () => {
-                throw Error('injected');
-            });
+            const create = models.Record.create;
+            models.Record.create = async () => { throw Error('전적 저장 오류'); };
             try {
                 await observe(post(game.activity + '/leave', game.host), 500, {});
             } finally {
-                models.Record.removeHook('beforeCreate', 'fail-test');
+                models.Record.create = create;
             }
             const where = { activity_id: game.activityId };
             assert.equal((await models.Activity.findByPk(game.activityId)).status, 'IN_BATTLE');
             assert.equal(await models.ActiveMembership.count({ where }), 2);
             assert.equal(await models.Record.count({ where }), 0);
+
+            const addPlayer = models.RecordPlayer.create;
+            models.RecordPlayer.create = async player => {
+                if (player.join_order === 2) throw Error('두 번째 참가자 저장 오류');
+                return addPlayer.call(models.RecordPlayer, player);
+            };
+            try {
+                await post(game.activity + '/leave', game.host).expect(500);
+            } finally {
+                models.RecordPlayer.create = addPlayer;
+            }
+            assert.equal(await models.Record.count({ where }), 0);
+            assert.equal(await models.ActiveMembership.count({ where }), 2);
+            await post(game.activity + '/leave', game.host).expect(200);
+            assert.equal(await models.Record.count({ where }), 1);
         });
 
         it('활동 상세 정리 - 접근 제한 및 전적 보존 검증', async () => {

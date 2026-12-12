@@ -1,223 +1,97 @@
 const express = require('express');
+const passport = require('passport');
 const { rateLimit } = require('express-rate-limit');
-const { Op } = require('sequelize');
-const {
-    sequelize,
-    User,
-    Profile,
-    Role,
-    UserRole,
-    RefreshToken,
-    ActiveMembership
-} = require('../models');
-const { isLoggedIn, loadActivity, kakao, browser } = require('./helpers');
-const { tokens } = require('../auth/tokens');
-const { refreshMs } = require('../auth/rules');
+const { Profile, ActiveMembership } = require('../models');
+const { isLoggedIn, loadActivity } = require('./helpers');
+const { string } = require('../utils/validate');
 const { fault } = require('../utils/fault');
 const { leaveActivity } = require('../game/finish');
-
+const inOrder = require('../game/order');
 const router = express.Router();
+const limited = rateLimit({
+    windowMs: 15 * 60000,
+    limit: 100,
+    handler: (req, res, next) => next(fault('RATE_LIMITED', '요청이 너무 많습니다.'))
+});
+
 router.use((req, res, next) => {
     res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
     next();
 });
-const limited = rateLimit({
-    windowMs: 15 * 60000,
-    limit: 100,
-    standardHeaders: 'draft-7',
-    legacyHeaders: false,
-    handler: (req, res, next) => next(fault('RATE_LIMITED', '요청이 너무 많습니다.'))
-});
 
-async function issueTokens(userId, transaction) {
-    const refreshToken = tokens.refresh();
-    const session = await RefreshToken.create(
-        {
-            user_id: userId,
-            token_hash: tokens.digest(refreshToken),
-            expires_at: new Date(Date.now() + refreshMs)
-        },
-        { transaction }
-    );
-
-    return { accessToken: tokens.sign(String(userId), String(session.id)), refreshToken };
+function configured(req, res, next) {
+    if (!process.env.KAKAO_REST_API_KEY?.trim()) return res.redirect('/?login=config');
+    next();
 }
 
-async function lockRefresh(raw, transaction) {
-    if (typeof raw !== 'string' || !/^[0-9a-f]{64}$/.test(raw))
-        throw fault('INVALID_REFRESH_TOKEN', '유효한 갱신 토큰이 필요합니다.');
-
-    const session = await RefreshToken.findOne({
-        where: {
-            token_hash: tokens.digest(raw),
-            revoked_at: null,
-            expires_at: { [Op.gt]: new Date() }
-        },
-        transaction,
-        lock: transaction.LOCK.UPDATE
-    });
-    if (!session) throw fault('INVALID_REFRESH_TOKEN', '유효한 갱신 토큰이 필요합니다.');
-    return session;
-}
-
-// 카카오 REST 인가 페이지로 이동합니다. 기존 state 쿠키 검증을 유지합니다.
-router.get('/kakao', limited, (req, res, next) => {
-    try {
-        if (req.get('Host')?.toLowerCase() !== kakao.host.toLowerCase())
-            return res.redirect(302, kakao.origin + '/api/auth/kakao');
-
-        res.redirect(302, kakao.authorize(browser.begin(res)));
-    } catch (err) {
-        next(err);
+router.get('/kakao', limited, configured, (req, res, next) => {
+    // 로그인 시작과 콜백에서 같은 호스트의 세션 쿠키를 사용합니다.
+    if (process.env.KAKAO_REDIRECT_URI) {
+        const url = new URL(process.env.KAKAO_REDIRECT_URI);
+        if (req.get('Host') !== url.host) return res.redirect(url.origin + '/api/auth/kakao');
     }
-});
+    next();
+}, passport.authenticate('kakao'));
 
-// 카카오 인가 코드로 프로필을 조회하고 게임 계정과 인증 세션을 생성합니다.
-router.get('/kakao/callback', limited, async (req, res, next) => {
-    try {
-        browser.consume(req, res);
+router.get('/kakao/callback', limited, configured, (req, res, next) => {
+    if (req.query.error)
+        return res.redirect(req.query.error === 'access_denied' ? '/?login=cancelled' : '/?login=failed');
+    if (!req.query.code || !req.query.state) return res.redirect('/?login=state');
+    next();
+}, passport.authenticate('kakao', { failureRedirect: '/?login=state' }),
+    (req, res) => res.redirect('/'));
 
-        if (req.query.error)
-            return res.redirect(
-                303,
-                '/?login=' + (req.query.error === 'access_denied' ? 'cancelled' : 'failed')
-            );
-
-        const code = req.query.code;
-        if (typeof code !== 'string' || !code || code.length > 2048)
-            throw fault('KAKAO_STATE', '카카오 인가 코드를 확인할 수 없습니다.');
-
-        const profile = await kakao.profile(code);
-
-        const issued = await sequelize.transaction(async transaction => {
-            const [user, created] = await User.findOrCreate({
-                where: { kakao_id: profile.kakaoId },
-                transaction
-            });
-
-            if (created) {
-                const role = await Role.findOne({ where: { name: 'USER' }, transaction });
-                if (!role) throw Error('기본 권한 시드 확인 필요');
-                await Profile.create(
-                    { user_id: user.id, nickname: profile.nickname || '모험가 ' + user.id },
-                    { transaction }
-                );
-                await UserRole.create({ user_id: user.id, role_id: role.id }, { transaction });
-            }
-
-            if (user.status !== 'ACTIVE') throw fault('FORBIDDEN', '사용할 수 없는 게임 계정입니다.');
-
-            return issueTokens(String(user.id), transaction);
-        });
-
-        browser.save(res, issued);
-        res.redirect(303, '/');
-    } catch (err) {
-        next(err);
-    }
-});
-
-// 내 계정과 대기 또는 진행 중인 활동 조회
 router.get('/me', isLoggedIn, async (req, res, next) => {
     try {
-        const [profile, membership] = await Promise.all([
-            Profile.findByPk(req.user.id),
-            ActiveMembership.findByPk(req.user.id)
-        ]);
-
-        res.json({
-            ok: true,
-            data: {
-                userId: req.user.id,
-                nickname: profile?.nickname ?? null,
-                activeActivityId: membership ? String(membership.activity_id) : null
-            }
-        });
+        const profile = await Profile.findByPk(req.user.id);
+        const membership = await ActiveMembership.findByPk(req.user.id);
+        res.json({ ok: true, data: {
+            userId: req.user.id,
+            nickname: profile.nickname,
+            activeActivityId: membership ? String(membership.activity_id) : null
+        } });
     } catch (err) {
         next(err);
     }
 });
 
-// 인증 세션 잠금, 게임 이탈과 인증 폐기를 같은 트랜잭션에서 처리합니다.
+// step5의 사용자 정보 수정처럼 로그인한 본인의 정보만 변경합니다.
+router.post('/update', isLoggedIn, async (req, res, next) => {
+    try {
+        const nickname = string(req.body?.nickname, { key: 'nickname', min: 1, max: 40 });
+        await Profile.update({ nickname }, { where: { user_id: req.user.id } });
+        res.json({ ok: true, data: { nickname } });
+    } catch (err) {
+        next(err);
+    }
+});
+
 router.post('/logout', isLoggedIn, async (req, res, next) => {
     try {
-        const raw =
-            req.get('Authorization') === undefined ? browser.refresh(req) : req.body?.refreshToken;
-
-        await sequelize.transaction(async transaction => {
-            const session = await lockRefresh(raw, transaction);
-            if (
-                String(session.id) !== req.user.sessionId ||
-                String(session.user_id) !== req.user.id
-            )
-                throw fault('INVALID_REFRESH_TOKEN', '유효한 갱신 토큰이 필요합니다.');
-
-            const membership = await ActiveMembership.findByPk(req.user.id, { transaction });
+        await inOrder(async () => {
+            const membership = await ActiveMembership.findByPk(req.user.id);
             if (membership) {
-                const gameSession = await loadActivity(
-                    String(membership.activity_id),
-                    req.user.id,
-                    transaction
-                );
-                if (gameSession.status !== 'FINISHED')
-                    await leaveActivity(gameSession, req.user.id, transaction);
+                const game = await loadActivity(String(membership.activity_id), req.user.id);
+                if (game.status !== 'FINISHED') await leaveActivity(game, req.user.id);
             }
-
-            await RefreshToken.update(
-                { revoked_at: new Date() },
-                { where: { id: session.id }, transaction }
-            );
         });
-
-        browser.clear(res);
-        res.json({ ok: true, data: { loggedOut: true } });
+        req.logout(err => {
+            if (err) return next(err);
+            req.session.destroy(error => {
+                if (error) return next(error);
+                res.clearCookie('session-cookie');
+                res.json({ ok: true, data: { loggedOut: true } });
+            });
+        });
     } catch (err) {
         next(err);
     }
 });
 
-// 브라우저 갱신 토큰을 회전하고 기존 인증 세션을 폐기합니다.
-router.post('/refresh', limited, async (req, res, next) => {
-    try {
-        const raw = browser.refresh(req);
-        if (!raw) throw fault('INVALID_REFRESH_TOKEN', '유효한 갱신 토큰이 필요합니다.');
-        browser.verifyMutation(req);
-
-        const issued = await sequelize.transaction(async transaction => {
-            const session = await lockRefresh(raw, transaction);
-
-            const user = await User.findByPk(session.user_id, { transaction });
-            if (user?.status !== 'ACTIVE') throw fault('INVALID_REFRESH_TOKEN', '유효한 갱신 토큰이 필요합니다.');
-
-            await RefreshToken.update(
-                { revoked_at: new Date() },
-                { where: { id: session.id }, transaction }
-            );
-            return issueTokens(String(user.id), transaction);
-        });
-
-        browser.save(res, issued);
-        res.json({ ok: true, data: { refreshed: true } });
-    } catch (err) {
-        next(err);
-    }
-});
-
-// 알려진 로그인 오류만 화면에 표시하고 다른 오류는 공통 처리기에 전달합니다.
 router.use((err, req, res, next) => {
-    const loginErrors = {
-        KAKAO_CONFIG: 'config',
-        KAKAO_STATE: 'state',
-        KAKAO_UNAVAILABLE: 'failed',
-        FORBIDDEN: 'blocked'
-    };
-
-    if (
-        (req.path === '/kakao' || req.path === '/kakao/callback') &&
-        Object.hasOwn(loginErrors, err.code)
-    )
-        return res.redirect(303, '/?login=' + loginErrors[err.code]);
-
+    if (req.path === '/kakao/callback' && err.code !== 'RATE_LIMITED')
+        return res.redirect('/?login=failed');
     next(err);
 });
+
 module.exports = router;

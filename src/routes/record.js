@@ -1,6 +1,7 @@
+const inOrder = require('../game/order');
 const express = require('express');
-const { Op, Transaction } = require('sequelize');
-const { sequelize, Record, RecordPlayer } = require('../models');
+const { Op } = require('sequelize');
+const { Record, RecordPlayer } = require('../models');
 const { isLoggedIn } = require('./helpers');
 const { id, page } = require('../utils/validate');
 const { fault } = require('../utils/fault');
@@ -18,13 +19,12 @@ const recentOrder = [
     ['id', 'DESC']
 ];
 
-async function participants(ids, transaction) {
+async function participants(ids) {
     if (!ids.length) return new Map();
 
     const rows = await RecordPlayer.findAll({
         where: { record_id: ids },
-        order: [['join_order', 'ASC']],
-        transaction
+        order: [['join_order', 'ASC']]
     });
 
     const grouped = new Map();
@@ -50,7 +50,7 @@ function summary(row, players) {
 }
 
 // 내 랭킹도 전체 순위를 먼저 계산한 뒤 사용자의 기록만 표시합니다.
-async function rank(row, transaction) {
+async function rank(row) {
     const preceding = rankingOrder.map(([column, direction], index) => ({
         ...Object.fromEntries(
             rankingOrder.slice(0, index).map(([before]) => [before, row[before]])
@@ -58,43 +58,38 @@ async function rank(row, transaction) {
         [column]: { [direction === 'DESC' ? Op.gt : Op.lt]: row[column] }
     }));
 
-    return 1 + (await Record.count({ where: { [Op.or]: preceding }, transaction }));
+    return 1 + (await Record.count({ where: { [Op.or]: preceding } }));
 }
 
-// 목록, 건수와 순위는 같은 DB 스냅샷에서 조회합니다.
+// 목록, 건수와 순위는 한 요청에서 순서대로 조회합니다.
 async function listRecords(paging, userId, ranking) {
-    return sequelize.transaction(
-        { isolationLevel: Transaction.ISOLATION_LEVELS.REPEATABLE_READ },
-        async transaction => {
-            const { page: current, limit, offset } = paging;
-            const include = userId
-                ? [{ association: 'players', attributes: [], where: { user_id: userId } }]
-                : [];
+    return inOrder(async () => {
+        const { page: current, limit, offset } = paging;
+        const include = userId
+            ? [{ association: 'players', attributes: [], where: { user_id: userId } }]
+            : [];
 
-            const { count, rows } = await Record.findAndCountAll({
-                include,
-                distinct: true,
-                limit,
-                offset,
-                order: ranking ? rankingOrder : recentOrder,
-                transaction
-            });
-            const grouped = await participants(
-                rows.map(row => row.id),
-                transaction
-            );
+        const { count, rows } = await Record.findAndCountAll({
+            include,
+            distinct: true,
+            limit,
+            offset,
+            order: ranking ? rankingOrder : recentOrder
+        });
+        const grouped = await participants(
+            rows.map(row => row.id)
+        );
 
-            const items = [];
-            for (const row of rows) {
-                const item = summary(row, grouped.get(String(row.id)) || []);
-                if (ranking)
-                    item.rank = userId ? await rank(row, transaction) : offset + items.length + 1;
-                items.push(item);
-            }
-
-            return { items, page: current, limit, total: count };
+        const items = [];
+        for (const row of rows) {
+            const item = summary(row, grouped.get(String(row.id)) || []);
+            if (ranking)
+                item.rank = userId ? await rank(row) : offset + items.length + 1;
+            items.push(item);
         }
-    );
+
+        return { items, page: current, limit, total: count };
+    });
 }
 
 // 전체 전적
@@ -150,11 +145,11 @@ router.get('/:recordId', async (req, res, next) => {
     try {
         const recordId = id(req.params.recordId, 'recordId');
 
-        const data = await sequelize.transaction(async transaction => {
-            const row = await Record.findByPk(recordId, { transaction });
+        const data = await inOrder(async () => {
+            const row = await Record.findByPk(recordId);
             if (!row) throw fault('NOT_FOUND', '전투기록을 찾을 수 없습니다.');
 
-            const grouped = await participants([recordId], transaction);
+            const grouped = await participants([recordId]);
             return summary(row, grouped.get(recordId) || []);
         });
 

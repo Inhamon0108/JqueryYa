@@ -10,7 +10,7 @@
 | 인증 | GET | `/auth/kakao/callback` | 카카오 인증 콜백 |
 | 인증 | GET | `/auth/me` | 내 계정과 활성 활동 |
 | 인증 | POST | `/auth/logout` | 로그아웃과 활동 이탈 |
-| 인증 | POST | `/auth/refresh` | 쿠키 갱신 토큰 회전 |
+| 인증 | POST | `/auth/update` | 내 닉네임 수정 |
 | 대기방 | POST | `/lobbies` | 대기방 생성 |
 | 대기방 | GET | `/lobbies` | 참가 가능한 대기방 목록 |
 | 대기방 | POST | `/lobbies/:activityId/join` | 대기방 참가 |
@@ -36,9 +36,27 @@
 | 전투기록 | GET | `/records/rankings/me` | 전체 순위를 유지한 내 랭킹 |
 | 전투기록 | GET | `/records/:recordId` | 전적 상세 |
 
+## 로그인 및 닉네임 수정
+
+카카오 인증이 성공하면 Passport가 사용자 ID를 세션에 저장한다. 이후 요청마다 이 ID로 활성 계정을 조회한다. 로그인한 사용자의 POST 요청에는 세션 쿠키와 `X-AIAIA-Request: 1` 헤더를 사용한다.
+
+`POST /api/auth/update`는 요청 본문에서 닉네임을 읽고 세션의 사용자 ID로 수정 대상을 결정한다. 양 끝 공백을 제외한 길이가 1~40자를 벗어나면 400, 로그인하지 않았으면 401, 요청 확인 헤더가 없으면 403을 반환한다. 성공하면 200과 함께 변경한 닉네임을 반환한다.
+
+요청 본문 예시
+
+```json
+{"nickname":"탐험가"}
+```
+
+응답 예시
+
+```json
+{"ok":true,"data":{"nickname":"탐험가"}}
+```
+
 ## 대기방 이탈
 
-로그인한 참가자는 `POST /api/lobbies/:activityId/leave`로 대기방에서 나간다. 경로에 활동 ID를 지정하고 게임 쿠키 또는 Bearer 토큰으로 인증한다. 요청 본문에 별도 입력값은 필요하지 않다.
+로그인한 참가자는 `POST /api/lobbies/:activityId/leave`로 대기방에서 나간다. 경로에 활동 ID를 지정하고 세션 쿠키로 인증한다. 요청 본문에 별도 입력값은 필요하지 않다.
 
 | 요청자 | 처리 결과 | HTTP 200 응답의 `data.result` |
 | --- | --- | --- |
@@ -51,4 +69,4 @@
 {"ok":true,"data":{"activityId":"12","result":"LEFT"}}
 ```
 
-잘못된 ID는 400, 미인증 요청은 401, 비참가자의 요청은 403, 존재하지 않는 방은 404를 반환한다. 서버는 트랜잭션 안에서 활동 행을 잠근 뒤 대기 상태를 확인한다. 게임 시작이 먼저 처리되면 이탈 요청은 409(`INVALID_STATE`)로 거부되고 게임은 계속된다. 게임 시작 후 화면에서 나가기를 선택하면 기존 `POST /api/activities/:activityId/leave`가 탐험을 종료하고 전적을 저장한다.
+잘못된 ID는 400, 미인증 요청은 401, 비참가자의 요청은 403, 존재하지 않는 방은 404를 반환한다. 서버는 앞선 게임 요청이 끝난 뒤 대기 상태를 다시 조회한다. 게임 시작이 먼저 처리되면 이탈 요청은 409(`INVALID_STATE`)로 거부되고 게임은 계속된다. 게임 시작 후 화면에서 나가기를 선택하면 기존 `POST /api/activities/:activityId/leave`가 탐험을 종료하고 전적을 저장한다.

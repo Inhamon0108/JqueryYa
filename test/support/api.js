@@ -11,7 +11,7 @@ Object.assign(process.env, {
     DB_PORT: process.env.RPG_TEST_MYSQL_PORT || process.env.DB_PORT || '3306',
     DB_USER: process.env.RPG_TEST_MYSQL_USER || process.env.DB_USER || 'root',
     DB_PASSWORD: process.env.RPG_TEST_MYSQL_PASSWORD ?? process.env.DB_PASSWORD ?? '1234',
-    JWT_SECRET: 'class-test-signing-secret-at-least-32-characters',
+    COOKIE_SECRET: 'class-test-signing-secret-at-least-32-characters',
     KAKAO_REST_API_KEY: 'class-test-key',
     KAKAO_REDIRECT_URI: 'http://127.0.0.1:3200/api/auth/kakao/callback'
 });
@@ -19,13 +19,13 @@ Object.assign(process.env, {
 const app = require('../../src/app');
 const models = require('../../src/models');
 const { connect, database } = require('../../src/models/database');
-const { kakao } = require('../../src/routes/helpers');
-const { tokens } = require('../../src/auth/tokens');
+const kakao = require('../../src/passport/kakao');
 const initDatabase = require('../../src/models/setup/init-db');
 const migrateDatabase = require('../../src/models/setup/migrate-db');
 const seedDatabase = require('../../src/models/setup/seed-db');
 
-const originalProfile = kakao.profile;
+const originalToken = kakao._oauth2.getOAuthAccessToken;
+const originalGet = kakao._oauth2.get;
 let created = false;
 let kakaoId = 10000;
 
@@ -37,11 +37,15 @@ async function prepareDatabase() {
     await seedDatabase();
 
     // 카카오에서 받는 응답만 대체하고 로그인 경로와 세션 저장은 검증합니다.
-    kakao.profile = async code => ({ kakaoId: code, nickname: code });
+    kakao._oauth2.getOAuthAccessToken = (code, params, done) => done(null, code, null, {});
+    kakao._oauth2.get = (url, token, done) => {
+        done(null, JSON.stringify({ id: Number(token), properties: { nickname: token } }));
+    };
 }
 
 async function removeDatabase() {
-    kakao.profile = originalProfile;
+    kakao._oauth2.getOAuthAccessToken = originalToken;
+    kakao._oauth2.get = originalGet;
     try {
         await models.sequelize.close();
     } finally {
@@ -49,7 +53,7 @@ async function removeDatabase() {
             assert.equal(database, testDatabase, '정리 대상은 이번 테스트의 DB');
             const connection = connect(null);
             try {
-                await connection.getQueryInterface().dropDatabase(testDatabase);
+                await connection.query('DROP DATABASE `' + testDatabase + '`');
             } finally {
                 await connection.close();
             }
@@ -62,36 +66,21 @@ function data(response) {
     return response.body.data;
 }
 
-const get = (path, user) =>
-    request(app)
-        .get('/api' + path)
-        .auth(user.token, { type: 'bearer' });
-
+const get = (path, user) => user.agent.get('/api' + path);
 const post = (path, user, body = {}) =>
-    request(app)
-        .post('/api' + path)
-        .auth(user.token, { type: 'bearer' })
-        .send(body);
+    user.agent.post('/api' + path).set('X-AIAIA-Request', '1').send(body);
 
-const kakaoStart = agent => agent.get('/api/auth/kakao').set('Host', kakao.host);
+const kakaoStart = agent => agent.get('/api/auth/kakao').set('Host', '127.0.0.1:3200');
 const callback = (agent, query) => agent.get('/api/auth/kakao/callback').query(query);
 const loginState = response => new URL(response.headers.location).searchParams.get('state');
 const nextCode = () => String(++kakaoId);
 
-function credentials(agent, response) {
-    const cookie = response.headers['set-cookie'].find(value =>
-        value.startsWith('aiaia_kakao_access=')
-    );
-    const token = cookie.split(';')[0].split('=')[1];
-    const { id, sessionId } = tokens.verify(token);
-    return { agent, token, id, sessionId };
-}
-
 async function login(code = nextCode()) {
     const agent = request.agent(app);
     const state = loginState(await kakaoStart(agent).expect(302));
-    const response = await callback(agent, { code, state }).expect(303);
-    return credentials(agent, response);
+    await callback(agent, { code, state }).expect(302).expect('Location', '/');
+    const me = data(await agent.get('/api/auth/me').expect(200));
+    return { agent, id: me.userId };
 }
 
 async function waitingRoom(withGuest = false) {
@@ -156,8 +145,8 @@ async function finishedGame(withGuest = false) {
 }
 
 module.exports = {
-    app, models, kakao, prepareDatabase, removeDatabase, data, get, post,
-    kakaoStart, callback, loginState, nextCode, credentials, login,
+    app, models, prepareDatabase, removeDatabase, data, get, post,
+    kakaoStart, callback, loginState, nextCode, login,
     waitingRoom, exploration, roomInput, battle, easyBattle, wonBattle, finishedGame
 };
 

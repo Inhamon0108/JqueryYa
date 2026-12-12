@@ -14,7 +14,9 @@ Node.js 20.19 이상, npm, MySQL을 준비합니다. 평가용 MySQL 기본값�
 Copy-Item -LiteralPath '.env.example' -Destination '.env'
 ```
 
-`.env`의 `JWT_SECRET`에 32바이트 이상의 키를 입력합니다. 실제 카카오 로그인에는 `KAKAO_REST_API_KEY`와 카카오에 등록한 `KAKAO_REDIRECT_URI`가 필요합니다. 클라이언트 시크릿을 발급받았다면 `KAKAO_CLIENT_SECRET`도 입력합니다.
+`.env`의 `COOKIE_SECRET`에 32바이트 이상의 키를 입력합니다. 실제 카카오 로그인에는 `KAKAO_REST_API_KEY`와 카카오에 등록한 `KAKAO_REDIRECT_URI`가 필요합니다. 클라이언트 시크릿을 발급받았다면 `KAKAO_CLIENT_SECRET`도 입력합니다.
+
+기존 설정을 사용한다면 세션 서명용 `COOKIE_SECRET`을 새로 설정하세요. 카카오 앱에 등록할 기본 주소는 `http://127.0.0.1:3200/api/auth/kakao/callback`입니다. 로그인 화면도 같은 호스트에서 여세요. 세션은 서버 메모리에 저장되므로 서버를 다시 시작하면 재로그인이 필요합니다. 두 명이 게임을 시연할 때는 별도 브라우저 프로필로 로그인합니다.
 
 ### 서버 실행
 
@@ -23,7 +25,7 @@ npm install
 npm start
 ```
 
-MySQL이 실행 중이면 서버가 빠진 데이터베이스, 테이블, 기본 권한과 몬스터 데이터를 준비합니다. 기존 데이터와 전적을 보존합니다. 호환되지 않는 테이블을 발견하면 해당 테이블을 표시하고 시작을 중단합니다.
+MySQL이 실행 중이면 서버가 빠진 데이터베이스, 테이블, 기본 권한과 몬스터 데이터를 준비합니다. 기존 데이터와 전적을 보존합니다. 기존 테이블 구조는 바꾸지 않으므로 처음에는 비어 있는 DB를 권장합니다. 새 DB에는 14개 테이블을 만듭니다.
 
 기본 게임 주소는 `http://127.0.0.1:3200`입니다.
 
@@ -61,7 +63,19 @@ API 테스트 명령을 실행하면 로컬 MySQL에 `aiaia_class_test_`로 시�
 $env:RPG_TEST_MYSQL_PORT='23419'; npm run test-api
 ```
 
-필요하면 `RPG_TEST_MYSQL_USER`와 `RPG_TEST_MYSQL_PASSWORD`도 지정합니다. 카카오 프로필은 테스트용 응답으로 대체하며, HTTP 요청, 로그인 세션과 MySQL 트랜잭션은 실제 애플리케이션으로 검증합니다.
+필요하면 `RPG_TEST_MYSQL_USER`와 `RPG_TEST_MYSQL_PASSWORD`도 지정합니다. 카카오의 토큰 발급과 프로필 조회 응답만 모의 데이터로 대체합니다. Passport 로그인, 세션 유지, 게임 API 요청과 MySQL 저장은 실제 코드로 검증합니다.
+
+## 수업 예제와 구현의 관계
+
+| 수업 자료 | 프로젝트에서 적용한 부분 |
+| --- | --- |
+| step3, 교안 7장 | Sequelize 모델과 조회·생성·수정·삭제, 초기 DB 준비용 SQL |
+| step4·5의 passport 및 routes/auth.js | 카카오 인증과 세션에 사용자 ID 저장, 다음 요청에서 계정 조회 |
+| step5의 routes/user.js | 로그인한 사용자의 닉네임 수정 |
+| step5의 test 폴더와 교안 11장 | Mocha, Chai, Supertest로 단위 테스트 및 HTTP 요청 확인 |
+| 교안 2장과 10장 | Promise를 이용한 처리 순서 제어, 로그인 요청 횟수 제한 |
+
+게임은 Node.js 서버 한 개로 실행합니다. `src/game/order.js`는 Promise의 `then`과 `catch`를 이용해 앞선 작업의 저장이 끝난 뒤 다음 게임 작업을 실행합니다. 서버가 여러 개라면 이 순서를 공유하지 않습니다. 대기방 생성·참가와 전적 참가자 저장에 실패하면 이번 요청에서 만든 관련 데이터를 삭제합니다. 서버가 중간에 종료되면 일부 데이터가 남을 수 있습니다.
 
 ## 프로젝트 구조
 
@@ -73,7 +87,7 @@ src/
   app.js              미들웨어, 정적 화면과 라우터 등록, 테스트용 앱 내보내기
   server.js           DB 자동 준비, HTTP 서버와 정리 작업 시작
   routes/             API 요청 처리
-    auth.js           카카오 로그인, 내 정보, 로그아웃, 토큰 갱신
+    auth.js           카카오 로그인, 내 정보, 로그아웃, 닉네임 수정
     lobby.js          대기방 생성, 목록, 참가, 이탈, 게임 시작
     activity.js       활동 상태, 이탈, 지도, 능력치, 보상
     battle.js         몬스터, 전투, 행동 제출, 라운드 결과
@@ -82,7 +96,7 @@ src/
   models/             테이블별 Sequelize 모델과 DB 설정
     database.js       MySQL 연결
     setup/            DB 초기화, 마이그레이션과 시드
-  auth/               카카오 REST 통신, 토큰과 브라우저 쿠키 처리
+  passport/           카카오 로그인과 세션 사용자 등록·조회
   game/               전투 계산, 상태 전이, 응답 변환과 공통 상태 저장
     cleanup.js        연결 만료와 종료 상세 데이터 정리
   public/             HTML, CSS, JavaScript 게임 화면
@@ -97,7 +111,7 @@ Express 라우터에서 입력을 검증하고 Sequelize 모델로 데이터를 
 
 ## API 목록
 
-기본 경로는 `/api`입니다. 대기방 생성은 HTTP 201을 반환합니다. 다른 JSON 성공 응답은 HTTP 200이며 `{"ok":true,"data":...}` 형식을 사용합니다. 카카오 로그인 시작과 콜백은 리다이렉트로 처리합니다. 인증이 필요한 요청에는 게임 쿠키 또는 Bearer 접근 토큰을 사용합니다.
+기본 경로는 `/api`입니다. 대기방 생성은 HTTP 201을 반환합니다. 다른 JSON 성공 응답은 HTTP 200이며 `{"ok":true,"data":...}` 형식을 사용합니다. 카카오 로그인 시작과 콜백은 리다이렉트로 처리합니다. 인증이 필요한 요청에는 세션 쿠키를 사용합니다.
 
 | 라우터 | 메서드 | 경로 | 기능 |
 | --- | --- | --- | --- |
@@ -105,7 +119,7 @@ Express 라우터에서 입력을 검증하고 Sequelize 모델로 데이터를 
 | 인증 | GET | `/auth/kakao/callback` | 카카오 인증 콜백 |
 | 인증 | GET | `/auth/me` | 내 계정과 활성 활동 |
 | 인증 | POST | `/auth/logout` | 로그아웃과 활동 이탈 |
-| 인증 | POST | `/auth/refresh` | 쿠키 갱신 토큰 회전 |
+| 인증 | POST | `/auth/update` | 내 닉네임 수정 |
 | 대기방 | POST | `/lobbies` | 대기방 생성 |
 | 대기방 | GET | `/lobbies` | 참가 가능한 대기방 목록 |
 | 대기방 | POST | `/lobbies/:activityId/join` | 대기방 참가 |
@@ -134,6 +148,8 @@ Express 라우터에서 입력을 검증하고 Sequelize 모델로 데이터를 
 라우터는 5개이며 API는 29개입니다. 인증 5개, 대기방 5개, 활동 7개, 전투 6개, 전투기록 6개입니다.
 
 화면의 ‘나가기’ 버튼은 대기 중에는 `POST /lobbies/:activityId/leave`를 사용합니다. 참가자가 나가면 `LEFT`, 방장이 방을 취소하면 `CANCELLED`를 반환합니다. 이미 게임이 시작됐다면 이 요청은 409로 거부됩니다. 진행 중인 게임에서 나갈 때는 `POST /activities/:activityId/leave`를 사용합니다.
+
+로그인 후 POST 요청에는 세션 쿠키와 `X-AIAIA-Request: 1` 헤더를 함께 보냅니다. 게임 화면에서는 자동으로 추가합니다. `POST /auth/update`는 본문에 `{"nickname":"탐험가"}`를 받습니다. 양 끝 공백을 제외한 1~40자만 허용합니다.
 
 ## 게임 용어
 

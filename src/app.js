@@ -1,6 +1,9 @@
 require('dotenv').config();
 const express = require('express');
 const path = require('node:path');
+const session = require('express-session');
+const passport = require('passport');
+const passportConfig = require('./passport');
 const authRouter = require('./routes/auth');
 const lobbyRouter = require('./routes/lobby');
 const activityRouter = require('./routes/activity');
@@ -15,6 +18,17 @@ const app = express();
 app.set('port', Number(process.env.PORT || 3200));
 app.disable('x-powered-by');
 app.use(requestId, express.json({ limit: '16kb' }));
+if (!process.env.COOKIE_SECRET) throw Error('.env의 COOKIE_SECRET을 설정하세요.');
+passportConfig();
+app.use(session({
+    name: 'session-cookie',
+    secret: process.env.COOKIE_SECRET,
+    resave: false,
+    saveUninitialized: false,
+    cookie: { httpOnly: true, sameSite: 'lax' }
+}));
+app.use(passport.initialize());
+app.use(passport.session());
 app.use('/api/auth', authRouter);
 app.use('/api/lobbies', lobbyRouter);
 app.use('/api/activities', activityRouter);

@@ -1,11 +1,12 @@
+const inOrder = require('./order');
 const { Op } = require('sequelize');
-const { sequelize, Activity, ActivityPlayer } = require('../models');
+const { Activity, ActivityPlayer } = require('../models');
 const state = require('./state');
 const { playing } = require('./game-session');
 const { recordFinished, leaveActivity } = require('./finish');
 const { heartbeatMs, scanMs, retentionMs } = require('./settings');
 
-// 연결이 끊긴 활동은 잠금 뒤 다시 검사하고, 종료 상세 데이터는 보존 기간 뒤 정리합니다.
+// 연결이 끊긴 활동은 처리 직전에 다시 검사하고, 종료 상세 데이터는 보존 기간 뒤 정리합니다.
 async function runCleanup() {
     const now = Date.now();
     const stale = await ActivityPlayer.findAll({
@@ -25,11 +26,8 @@ async function runCleanup() {
     });
     for (const candidate of stale) {
         try {
-            await sequelize.transaction(async transaction => {
-                const gameSession = await state.lockSession(
-                    transaction,
-                    String(candidate.activity_id)
-                );
+            await inOrder(async () => {
+                const gameSession = await state.loadSession(String(candidate.activity_id));
                 if (!gameSession || gameSession.status === 'FINISHED') return;
                 const lost = gameSession.players.filter(
                     player => player.lastSeenAt.getTime() <= Date.now() - heartbeatMs
@@ -37,11 +35,11 @@ async function runCleanup() {
                 if (!lost.length) return;
                 if (playing(gameSession.status)) {
                     gameSession.finish('DISCONNECTED', Date.now());
-                    await recordFinished(gameSession, transaction);
-                    await state.save(transaction, gameSession);
+                    await recordFinished(gameSession);
+                    await state.save(gameSession);
                 } else {
                     const player = lost.find(row => row.userId === gameSession.hostId) ?? lost[0];
-                    await leaveActivity(gameSession, player.userId, transaction);
+                    await leaveActivity(gameSession, player.userId);
                 }
             });
         } catch (err) {
@@ -56,12 +54,12 @@ async function runCleanup() {
     }
     for (const candidate of finished) {
         try {
-            await sequelize.transaction(async transaction => {
-                const gameSession = await state.lockSession(transaction, String(candidate.id), {
+            await inOrder(async () => {
+                const gameSession = await state.loadSession(String(candidate.id), {
                     includePlayers: false
                 });
                 if (gameSession?.purge(Date.now() - retentionMs, Date.now))
-                    await state.save(transaction, gameSession);
+                    await state.save(gameSession);
             });
         } catch (err) {
             console.error(
