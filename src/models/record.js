@@ -33,7 +33,7 @@ module.exports = class Record extends Sequelize.Model {
                 engine: 'InnoDB',
                 charset: 'utf8mb4',
                 collate: 'utf8mb4_unicode_ci',
-                indexes: [{ fields: ['score_units', 'played_at', 'id'], unique: false }]
+                indexes: [{ fields: ['cleared_floors', 'played_at', 'id'], unique: false }]
             }
         );
     }

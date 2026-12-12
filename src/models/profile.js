@@ -15,7 +15,7 @@ module.exports = class Profile extends Sequelize.Model {
                 nickname: { type: Sequelize.STRING(40), allowNull: false, unique: false },
                 avatar_url: Sequelize.STRING(500),
                 bio: {
-                    ...{ type: Sequelize.STRING(500), allowNull: false, unique: false },
+                    type: Sequelize.STRING(500), allowNull: false, unique: false,
                     defaultValue: ''
                 },
                 privacy: {

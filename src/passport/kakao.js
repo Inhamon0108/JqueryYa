@@ -1,3 +1,4 @@
+const { shortName } = require('../utils/validate');
 const { Strategy } = require('passport-kakao');
 const { User, Profile, Role, UserRole } = require('../models');
 const inOrder = require('../game/order');
@@ -14,7 +15,7 @@ async function findUser(profile) {
     const userId = user.id;
     // 첫 로그인 중 저장이 끊겼다면 다음 로그인에서 빠진 정보만 채웁니다.
     if (!await Profile.findByPk(userId)) {
-        const nickname = [...(profile.username || '').trim()].slice(0, 40).join('');
+        const nickname = shortName((profile.username || '').trim(), 40);
         await Profile.create({ user_id: userId, nickname: nickname || '모험가 ' + userId });
     }
     const membership = { user_id: userId, role_id: role.id };
@@ -22,8 +23,8 @@ async function findUser(profile) {
     return user;
 }
 
-const clientID = process.env.KAKAO_REST_API_KEY?.trim();
-module.exports = clientID ? new Strategy({
+const clientID = (process.env.KAKAO_REST_API_KEY || '').trim();
+const kakao = clientID ? new Strategy({
     clientID,
     clientSecret: process.env.KAKAO_CLIENT_SECRET,
     callbackURL: process.env.KAKAO_REDIRECT_URI || '/api/auth/kakao/callback',
@@ -36,3 +37,5 @@ module.exports = clientID ? new Strategy({
         done(err);
     }
 }) : null;
+
+module.exports = { kakao, findUser };

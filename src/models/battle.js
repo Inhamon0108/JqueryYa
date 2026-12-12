@@ -14,13 +14,9 @@ module.exports = class Battle extends Sequelize.Model {
                     onDelete: 'CASCADE'
                 },
                 room_id: {
-                    ...{
-                        type: Sequelize.BIGINT.UNSIGNED,
-                        allowNull: false,
-                        primaryKey: false,
-                        references: { model: 'activity_rooms', key: 'id' },
-                        onDelete: 'CASCADE'
-                    },
+                    type: Sequelize.BIGINT.UNSIGNED,
+                    references: { model: 'activity_rooms', key: 'id' },
+                    onDelete: 'CASCADE',
                     allowNull: true,
                     unique: true
                 },

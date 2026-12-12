@@ -49,8 +49,9 @@ router.get('/monsters/:monsterId', async (req, res, next) => {
         const monster = monsterFrom(await Monster.findByPk(monsterId));
         if (!monster) throw fault('NOT_FOUND', '몬스터를 찾을 수 없습니다.');
 
-        const { id: key, ...stats } = monster;
-        res.json({ ok: true, data: { monsterId: key, ...stats } });
+        monster.monsterId = monster.id;
+        delete monster.id;
+        res.json({ ok: true, data: monster });
     } catch (err) {
         next(err);
     }
@@ -100,8 +101,8 @@ router.get('/:battleId', async (req, res, next) => {
 router.post('/:battleId/actions', async (req, res, next) => {
     try {
         const battleId = id(req.params.battleId, 'battleId');
-        const roundNumber = integer(req.body?.roundNumber, 'roundNumber');
-        const action = choice(req.body?.action, actions, 'action');
+        const roundNumber = integer(req.body.roundNumber, 'roundNumber');
+        const action = choice(req.body.action, actions, 'action');
 
         const data = await inOrder(async () => {
             const { gameSession, battle } = await loadBattle(battleId, req.user.id);
@@ -120,7 +121,7 @@ router.post('/:battleId/actions', async (req, res, next) => {
                 Math.random,
                 Date.now
             );
-            if (Object.hasOwn(transition, 'replay')) return transition.replay;
+            if (transition.replay) return transition.replay;
 
             await recordFinished(gameSession);
             const result = actionView(gameSession, battle, round, transition);

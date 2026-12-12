@@ -1,51 +1,66 @@
-const { randomUUID } = require('node:crypto');
+const passport = require('passport');
 const assert = require('chai').assert;
 const request = require('supertest');
 require('dotenv').config();
 
 // 실행마다 로컬 MySQL에 고유한 테스트 DB를 준비합니다.
-const testDatabase = 'aiaia_class_test_' + randomUUID().replaceAll('-', '');
-Object.assign(process.env, {
-    DB_NAME: testDatabase,
-    DB_HOST: '127.0.0.1',
-    DB_PORT: process.env.RPG_TEST_MYSQL_PORT || process.env.DB_PORT || '3306',
-    DB_USER: process.env.RPG_TEST_MYSQL_USER || process.env.DB_USER || 'root',
-    DB_PASSWORD: process.env.RPG_TEST_MYSQL_PASSWORD ?? process.env.DB_PASSWORD ?? '1234',
-    COOKIE_SECRET: 'class-test-signing-secret-at-least-32-characters',
-    KAKAO_REST_API_KEY: 'class-test-key',
-    KAKAO_REDIRECT_URI: 'http://127.0.0.1:3200/api/auth/kakao/callback'
-});
+const testDatabase = 'aiaia_class_test_' + Date.now() + '_' + process.pid;
+process.env.DB_NAME = testDatabase;
+process.env.DB_HOST = '127.0.0.1';
+process.env.DB_PORT = process.env.RPG_TEST_MYSQL_PORT || process.env.DB_PORT || '3306';
+process.env.DB_USER = process.env.RPG_TEST_MYSQL_USER || process.env.DB_USER || 'root';
+if (process.env.RPG_TEST_MYSQL_PASSWORD !== undefined)
+    process.env.DB_PASSWORD = process.env.RPG_TEST_MYSQL_PASSWORD;
+process.env.COOKIE_SECRET = 'class-test-signing-secret-at-least-32-characters';
+process.env.KAKAO_REST_API_KEY = 'class-test-key';
+process.env.KAKAO_REDIRECT_URI = 'http://127.0.0.1:3200/api/auth/kakao/callback';
 
 const app = require('../../src/app');
 const models = require('../../src/models');
 const { connect, database } = require('../../src/models/database');
-const kakao = require('../../src/passport/kakao');
-const initDatabase = require('../../src/models/setup/init-db');
+const { kakao, findUser } = require('../../src/passport/kakao');
 const migrateDatabase = require('../../src/models/setup/migrate-db');
 const seedDatabase = require('../../src/models/setup/seed-db');
 
-const originalToken = kakao._oauth2.getOAuthAccessToken;
-const originalGet = kakao._oauth2.get;
+// 테스트에서만 로그인 성공을 재현합니다. 실제 인가 URL과 잘못된 state는 별도로 확인합니다.
+const testKakao = {
+    async authenticate(req) {
+        if (!req.query.code) {
+            const state = String(++stateId);
+            req.session.testState = state;
+            return this.redirect('/test-login?state=' + state);
+        }
+        if (!req.session.testState || req.query.state !== req.session.testState) return this.fail();
+        delete req.session.testState;
+        try {
+            const user = await findUser({ id: req.query.code, username: req.query.code });
+            if (!user) return this.fail();
+            this.success(user);
+        } catch (error) {
+            this.error(error);
+        }
+    }
+};
+let stateId = 0;
 let created = false;
 let kakaoId = 10000;
 
 async function prepareDatabase() {
     assert.equal(database, testDatabase, '임시 테스트 DB 확인');
-    await initDatabase();
-    created = true;
+    const connection = connect(null);
+    try {
+        await connection.query('CREATE DATABASE `' + testDatabase + '`');
+        created = true;
+    } finally {
+        await connection.close();
+    }
     await migrateDatabase();
     await seedDatabase();
-
-    // 카카오에서 받는 응답만 대체하고 로그인 경로와 세션 저장은 검증합니다.
-    kakao._oauth2.getOAuthAccessToken = (code, params, done) => done(null, code, null, {});
-    kakao._oauth2.get = (url, token, done) => {
-        done(null, JSON.stringify({ id: Number(token), properties: { nickname: token } }));
-    };
+    passport.use('kakao', testKakao);
 }
 
 async function removeDatabase() {
-    kakao._oauth2.getOAuthAccessToken = originalToken;
-    kakao._oauth2.get = originalGet;
+    passport.use(kakao);
     try {
         await models.sequelize.close();
     } finally {
@@ -72,7 +87,7 @@ const post = (path, user, body = {}) =>
 
 const kakaoStart = agent => agent.get('/api/auth/kakao').set('Host', '127.0.0.1:3200');
 const callback = (agent, query) => agent.get('/api/auth/kakao/callback').query(query);
-const loginState = response => new URL(response.headers.location).searchParams.get('state');
+const loginState = response => new URL(response.headers.location, 'http://127.0.0.1:3200').searchParams.get('state');
 const nextCode = () => String(++kakaoId);
 
 async function login(code = nextCode()) {
@@ -115,16 +130,21 @@ async function battle(withGuest = false) {
     const { battleId } = data(
         await post(game.activity + '/rooms/select', game.host, input).expect(200)
     );
-    return { ...game, battleId, battle: '/battles/' + battleId };
+    game.battleId = battleId;
+    game.battle = '/battles/' + battleId;
+    return game;
 }
 
 async function easyBattle(withGuest = false) {
     const game = await battle(withGuest);
     // 실제 전투 판정에서 첫 라운드에 승리하도록 테스트 몬스터 상태를 조정합니다.
     const row = await models.Battle.findByPk(game.battleId);
-    await row.update({
-        monster_state: { ...row.monster_state, hp: 1, maxHp: 1, defense: 0, counterChance: 0 }
-    });
+    const monster = row.monster_state;
+    monster.hp = 1;
+    monster.maxHp = 1;
+    monster.defense = 0;
+    monster.counterChance = 0;
+    await models.Battle.update({ monster_state: monster }, { where: { id: game.battleId } });
     return game;
 }
 
@@ -141,11 +161,12 @@ async function wonBattle(withGuest = false) {
 async function finishedGame(withGuest = false) {
     const game = await exploration(withGuest);
     const { recordId } = data(await post(game.activity + '/leave', game.host).expect(200));
-    return { ...game, recordId };
+    game.recordId = recordId;
+    return game;
 }
 
 module.exports = {
-    app, models, prepareDatabase, removeDatabase, data, get, post,
+    app, models, testKakao, kakao, passport, prepareDatabase, removeDatabase, data, get, post,
     kakaoStart, callback, loginState, nextCode, login,
     waitingRoom, exploration, roomInput, battle, easyBattle, wonBattle, finishedGame
 };

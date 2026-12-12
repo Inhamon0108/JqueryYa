@@ -1,6 +1,5 @@
 const { Profile, Record, RecordPlayer, ActiveMembership } = require('../models');
 const state = require('./state');
-const { toPoints } = require('./views');
 
 // 게임 종료와 전적 저장은 순서대로 처리합니다.
 async function recordFinished(gameSession) {
@@ -10,24 +9,24 @@ async function recordFinished(gameSession) {
     const profiles = await Profile.findAll({
         where: { user_id: event.participants.map(player => player.userId) }
     });
-    const names = new Map(profiles.map(row => [String(row.user_id), row.nickname]));
-    const snapshot = event.withNicknames(names);
+    const names = {};
+    for (const row of profiles) names[row.user_id] = row.nickname;
     const record = await Record.create(
         {
-            activity_id: snapshot.activityId,
-            score_units: snapshot.scoreUnits,
-            reached_floor: snapshot.reachedFloor,
-            cleared_floors: snapshot.clearedFloors,
-            played_at: new Date(snapshot.playedAt),
-            end_reason: snapshot.endReason
+            activity_id: event.activityId,
+            score_units: event.clearedFloors,
+            reached_floor: event.reachedFloor,
+            cleared_floors: event.clearedFloors,
+            played_at: new Date(event.playedAt),
+            end_reason: event.endReason
         }
     );
     try {
-        for (const player of snapshot.participants) {
+        for (const player of event.participants) {
             await RecordPlayer.create({
                 record_id: record.id,
                 user_id: player.userId,
-                nickname_snapshot: player.nickname,
+                nickname_snapshot: names[player.userId] || player.userId,
                 join_order: player.joinOrder
             });
         }
@@ -57,7 +56,7 @@ async function leaveActivity(gameSession, userId) {
         activityId: gameSession.id,
         result: 'FINISHED',
         recordId,
-        score: toPoints(gameSession.score.units)
+        score: gameSession.clearedFloors
     };
 }
 module.exports = { recordFinished, leaveActivity };

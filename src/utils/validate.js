@@ -9,7 +9,7 @@ function id(value, label = 'ID') {
     return parsed;
 }
 
-function integer(value, label, max = 4_294_967_295) {
+function integer(value, label, max = 4294967295) {
     const out = Number(id(value, label));
     if (out > max) throw invalid(label);
     return out;
@@ -18,7 +18,8 @@ function integer(value, label, max = 4_294_967_295) {
 function string(value, { key, min, max, trim = true }) {
     if (typeof value !== 'string') throw invalid(key);
     const normalized = trim ? value.trim() : value;
-    const length = [...normalized].length;
+    let length = 0;
+    for (const character of normalized) length++;
     if (length < min || length > max) throw invalid(key);
     return normalized;
 }
@@ -29,9 +30,20 @@ function choice(value, choices, label) {
 }
 
 function page(query) {
-    const page = integer(query.page ?? 1, 'page', 1_000_000);
-    const limit = integer(query.limit ?? 20, 'limit', 100);
+    const page = integer(query.page === undefined ? 1 : query.page, 'page', 1000000);
+    const limit = integer(query.limit === undefined ? 20 : query.limit, 'limit', 100);
     return { page, limit, offset: (page - 1) * limit };
 }
 
-module.exports = { id, integer, string, choice, page };
+function shortName(value, limit) {
+    let result = '';
+    let count = 0;
+    for (const character of value) {
+        if (count === limit) break;
+        result += character;
+        count++;
+    }
+    return result;
+}
+
+module.exports = { shortName, id, integer, string, choice, page };

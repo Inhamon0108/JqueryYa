@@ -1,4 +1,4 @@
-const { randomUUID } = require('node:crypto');
+let requestNumber = 0;
 const { Fault, fault } = require('./fault');
 
 // 업무 오류에서 나오는 기존 HTTP 상태와 응답 구조를 이곳에서만 결정합니다.
@@ -27,7 +27,7 @@ const statuses = {
 };
 
 function requestId(req, res, next) {
-    req.id = randomUUID();
+    req.id = Date.now() + '-' + (++requestNumber);
     res.set('X-Request-Id', req.id);
     next();
 }

@@ -1,80 +1,57 @@
 const { actions } = require('./rules');
 const { pick } = require('./difficulty');
-const defaultActions = require('./combat-actions');
 
-const normalDamage = (attacker, target) => Math.max(1, attacker.attack - target.defense);
-const monsterMove = (floor, rng) => (floor % 5 === 0 ? pick(actions, rng) : 'ATTACK');
-const heal = actor => Math.min(actor.maxHp, actor.hp + actor.heal);
-
-// 난수와 행동 전략을 바꿔도 생존 확인과 이벤트 순서를 한곳에서 유지합니다.
-function createResolver(registry = defaultActions) {
-    return (inputPlayers, inputMonster, choices, monsterAction, rng) => {
-        const players = inputPlayers.map(row => ({ ...row }));
-        const monster = { ...inputMonster };
-        const events = [];
-        const id = actor => actor.userId || 'monster';
-        const strategy = actor => registry[actor.userId ? choices[actor.userId] : monsterAction];
-
-        function strike(source, target) {
-            const damage = normalDamage(source, target);
-            const effect = strategy(target)?.onIncomingStrike?.({ source, target, damage, rng });
-            if (effect?.counter !== undefined) {
-                source.hp = Math.max(0, source.hp - effect.counter);
-                events.push({
-                    type: 'COUNTER',
-                    sourceId: id(target),
-                    targetId: id(source),
-                    amount: effect.counter
-                });
-                return;
-            }
-
-            const amount = effect?.damage ?? damage;
-            target.hp = Math.max(0, target.hp - amount);
-            events.push({ type: 'DAMAGE', sourceId: id(source), targetId: id(target), amount });
-        }
-
-        function restore(actor) {
-            const hp = heal(actor);
-            events.push({
-                type: 'HEAL',
-                sourceId: id(actor),
-                targetId: id(actor),
-                amount: hp - actor.hp
-            });
-            actor.hp = hp;
-        }
-
-        // 먼저 회복한 뒤 참가 순서로 공격하고, 마지막에 몬스터가 행동합니다.
-        for (const actor of [...players, monster]) {
-            if (actor.hp > 0) strategy(actor)?.onHeal?.({ actor, restore });
-        }
-
-        for (const actor of players) {
-            if (actor.hp > 0 && monster.hp > 0)
-                strategy(actor)?.onAttack?.({ source: actor, strike, target: () => monster });
-        }
-
-        const targets = players.filter(actor => actor.hp > 0);
-        if (monster.hp > 0 && targets.length)
-            strategy(monster)?.onAttack?.({
-                source: monster,
-                strike,
-                target: () => pick(targets, rng)
-            });
-
-        const status = players.every(row => row.hp === 0)
-            ? 'LOST'
-            : monster.hp === 0
-              ? 'WON'
-              : 'ACTIVE';
-        return {
-            players: players.map(row => ({ ...row, alive: row.hp > 0 })),
-            monster,
-            events,
-            status
-        };
-    };
+function monsterMove(floor, rng) {
+    if (floor % 5 === 0) return pick(actions, rng);
+    return 'ATTACK';
 }
 
-module.exports = { normalDamage, monsterMove, createResolver, resolve: createResolver() };
+function resolve(inputPlayers, inputMonster, choices, monsterAction, rng) {
+    // 이번 라운드에 바뀌는 체력을 원본과 구분합니다.
+    const players = JSON.parse(JSON.stringify(inputPlayers));
+    const monster = JSON.parse(JSON.stringify(inputMonster));
+    const events = [];
+
+    function heal(actor) {
+        const before = actor.hp;
+        actor.hp = Math.min(actor.maxHp, before + actor.heal);
+        const id = actor.userId || 'monster';
+        events.push({ type: 'HEAL', sourceId: id, targetId: id, amount: actor.hp - before });
+    }
+
+    function attack(source, target, defenseAction) {
+        const sourceId = source.userId || 'monster';
+        const targetId = target.userId || 'monster';
+        if (defenseAction === 'COUNTER' && rng() < target.counterChance / 100) {
+            source.hp = Math.max(0, source.hp - target.attack);
+            events.push({ type: 'COUNTER', sourceId: targetId, targetId: sourceId, amount: target.attack });
+            return;
+        }
+        let amount = Math.max(1, source.attack - target.defense);
+        if (defenseAction === 'DEFEND') amount = Math.max(1, Math.floor(amount / 2));
+        target.hp = Math.max(0, target.hp - amount);
+        events.push({ type: 'DAMAGE', sourceId, targetId, amount });
+    }
+
+    // 회복을 먼저 처리하고 참가 순서대로 공격한 뒤 몬스터가 행동합니다.
+    for (const player of players) {
+        if (player.hp > 0 && choices[player.userId] === 'HEAL') heal(player);
+    }
+    if (monster.hp > 0 && monsterAction === 'HEAL') heal(monster);
+    for (const player of players) {
+        if (player.hp > 0 && monster.hp > 0 && choices[player.userId] === 'ATTACK')
+            attack(player, monster, monsterAction);
+    }
+    const targets = players.filter(player => player.hp > 0);
+    if (monster.hp > 0 && targets.length && monsterAction === 'ATTACK') {
+        const target = pick(targets, rng);
+        attack(monster, target, choices[target.userId]);
+    }
+    for (const player of players) player.alive = player.hp > 0;
+    let status = 'ACTIVE';
+    if (players.every(player => !player.alive)) status = 'LOST';
+    else if (monster.hp === 0) status = 'WON';
+    return { players, monster, events, status };
+}
+
+module.exports = { resolve, monsterMove };

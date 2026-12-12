@@ -35,6 +35,7 @@ app.use('/api/activities', activityRouter);
 app.use('/api/battles', battleRouter);
 app.use('/api/records', recordRouter);
 app.use('/api', (req, res, next) => next(fault('NOT_FOUND', '경로를 찾을 수 없습니다.')));
+app.use('/vendor', express.static(path.join(__dirname, '../node_modules/axios/dist')));
 app.use(express.static(path.join(__dirname, 'public')));
 app.use((req, res, next) => next(fault('NOT_FOUND', '경로를 찾을 수 없습니다.')));
 app.use(errors);

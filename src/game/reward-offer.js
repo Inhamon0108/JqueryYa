@@ -1,31 +1,25 @@
 const { rewards } = require('./rules');
 const { fault } = require('../utils/fault');
 
-function rewardOption({ code, amount }) {
-    if (!Object.hasOwn(rewards, code) || !Number.isSafeInteger(amount) || amount < 1)
-        throw RangeError('잘못된 보상 선택지');
-    return Object.freeze({ code, amount });
-}
-
 // 보상 선택지는 서버가 뽑고 동일 요청이 다시 와도 한 번만 반영합니다.
 class RewardOffer {
     constructor({ floor, options, pickCount, selections = {}, completedAt = null }) {
         this.floor = floor;
-        this.options = Object.freeze(options.map(rewardOption));
+        this.options = options;
         this.pickCount = pickCount;
-        this.selections = Object.fromEntries(
-            Object.entries(selections).map(([id, codes]) => [id, [...codes]])
-        );
+        this.selections = {};
+        for (const id of Object.keys(selections)) this.selections[id] = selections[id].slice();
         this.completedAt = completedAt;
     }
 
     static generate(floor, rng) {
         const special = floor % 5 === 0;
         const remaining = Object.keys(rewards);
-        const options = Array.from({ length: 3 }, () => {
+        const options = [];
+        for (let i = 0; i < 3; i++) {
             const [code] = remaining.splice(Math.floor(rng() * remaining.length), 1);
-            return { code, amount: rewards[code][1] * (special ? 2 : 1) };
-        });
+            options.push({ code, amount: rewards[code][1] * (special ? 2 : 1) });
+        }
         return new RewardOffer({ floor, options, pickCount: special ? 2 : 1 });
     }
 
@@ -33,13 +27,13 @@ class RewardOffer {
         if (
             !Array.isArray(choices) ||
             choices.length !== this.pickCount ||
-            new Set(choices).size !== choices.length ||
+            choices.some((code, index) => choices.indexOf(code) !== index) ||
             !choices.every(code => this.options.some(row => row.code === code))
         ) {
             throw fault('INVALID_REWARD', '제공된 보상 중 필요한 개수를 선택하세요.');
         }
 
-        const chosen = [...choices].sort();
+        const chosen = choices.slice().sort();
         const previous = this.selections[userId];
         if (previous) {
             if (previous.join(',') !== chosen.join(','))

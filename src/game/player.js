@@ -1,102 +1,55 @@
-const rules = require('./rules');
-
-// 반격 확률은 정수 백분율로 저장하고 증가량을 100으로 제한합니다.
-class CounterChance {
-    constructor(value) {
-        if (!Number.isInteger(value) || value < 0 || value > 100)
-            throw RangeError('잘못된 반격 확률');
-        this.value = value;
-        Object.freeze(this);
-    }
-
-    increase(amount) {
-        return new CounterChance(Math.min(100, this.value + amount));
-    }
-
-    succeeds(rng) {
-        return rng() < this.value / 100;
-    }
-}
+const { rewards } = require('./rules');
 
 class PlayerStats {
-    constructor({ hp, maxHp, attack, defense, heal, counterChance }) {
-        if (
-            ![hp, maxHp, attack, defense, heal].every(Number.isSafeInteger) ||
-            hp < 0 ||
-            hp > maxHp ||
-            maxHp < 1 ||
-            attack < 1 ||
-            defense < 0 ||
-            heal < 0
-        ) {
+    constructor(stats) {
+        this.hp = stats.hp;
+        this.maxHp = stats.maxHp;
+        this.attack = stats.attack;
+        this.defense = stats.defense;
+        this.heal = stats.heal;
+        this.counterChance = stats.counterChance;
+        if (this.hp < 0 || this.hp > this.maxHp || this.maxHp < 1 || this.attack < 1 ||
+            this.defense < 0 || this.heal < 0 || this.counterChance < 0 || this.counterChance > 100)
             throw RangeError('잘못된 플레이어 능력치');
-        }
-
-        Object.assign(this, {
-            hp,
-            maxHp,
-            attack,
-            defense,
-            heal,
-            counterChance: new CounterChance(counterChance).value
-        });
-        Object.freeze(this);
-    }
-
-    get alive() {
-        return this.hp > 0;
     }
 
     withHp(hp) {
-        return new PlayerStats({ ...this, hp: Math.max(0, Math.min(this.maxHp, hp)) });
+        const stats = new PlayerStats(this);
+        stats.hp = Math.max(0, Math.min(stats.maxHp, hp));
+        return stats;
     }
 
     reward(options) {
-        const values = { ...this };
-
-        for (const { code, amount } of options) {
-            const [field] = rules.rewards[code];
-            values[field] =
-                field === 'counterChance'
-                    ? new CounterChance(values[field]).increase(amount).value
-                    : values[field] + amount;
+        const stats = new PlayerStats(this);
+        for (const option of options) {
+            const field = rewards[option.code][0];
+            stats[field] += option.amount;
         }
-        return new PlayerStats(values);
+        stats.counterChance = Math.min(100, stats.counterChance);
+        return stats;
     }
 
     nextFloor(clearedFloor) {
-        // 사망자는 부활하고 10층 단위로 생존자의 체력을 회복합니다.
-        if (!this.alive) return this.withHp(this.maxHp);
+        if (this.hp === 0) return this.withHp(this.maxHp);
         if (clearedFloor % 10 === 0) return this.withHp(this.hp + Math.floor(this.maxHp * 0.7));
         return this;
     }
 }
 
 class Player {
-    constructor({ userId, joinOrder, lastSeenAt, stats = null }) {
-        Object.assign(this, {
-            userId,
-            joinOrder,
-            lastSeenAt,
-            stats: stats ? new PlayerStats(stats) : null
-        });
-    }
-
-    get alive() {
-        return this.stats?.alive ?? false;
+    constructor({ userId, joinOrder, lastSeenAt, stats }) {
+        this.userId = userId;
+        this.joinOrder = joinOrder;
+        this.lastSeenAt = lastSeenAt;
+        this.stats = stats ? new PlayerStats(stats) : null;
     }
 
     snapshot() {
-        const values = this.stats ?? {
-            hp: null,
-            maxHp: null,
-            attack: null,
-            defense: null,
-            heal: null,
-            counterChance: null
-        };
-        return { userId: this.userId, ...values, alive: this.alive };
+        const data = { userId: this.userId, alive: Boolean(this.stats && this.stats.hp > 0) };
+        for (const key of ['hp', 'maxHp', 'attack', 'defense', 'heal', 'counterChance'])
+            data[key] = this.stats ? this.stats[key] : null;
+        return data;
     }
 }
 
-module.exports = { Player, PlayerStats, CounterChance };
+module.exports = { Player, PlayerStats };

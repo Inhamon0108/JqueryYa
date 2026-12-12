@@ -13,7 +13,7 @@ module.exports = class Round extends Sequelize.Model {
                     onDelete: 'CASCADE'
                 },
                 round_number: {
-                    ...{ type: Sequelize.INTEGER.UNSIGNED, allowNull: false, defaultValue: 0 },
+                    type: Sequelize.INTEGER.UNSIGNED, allowNull: false, defaultValue: 0,
                     primaryKey: true
                 },
                 expected_users: { type: Sequelize.JSON, allowNull: false },

@@ -38,7 +38,7 @@ async function runCleanup() {
                     await recordFinished(gameSession);
                     await state.save(gameSession);
                 } else {
-                    const player = lost.find(row => row.userId === gameSession.hostId) ?? lost[0];
+                    const player = lost.find(row => row.userId === gameSession.hostId) || lost[0];
                     await leaveActivity(gameSession, player.userId);
                 }
             });
@@ -58,7 +58,7 @@ async function runCleanup() {
                 const gameSession = await state.loadSession(String(candidate.id), {
                     includePlayers: false
                 });
-                if (gameSession?.purge(Date.now() - retentionMs, Date.now))
+                if (gameSession && gameSession.purge(Date.now() - retentionMs, Date.now))
                     await state.save(gameSession);
             });
         } catch (err) {
@@ -78,7 +78,7 @@ function startCleanup() {
         } catch (err) {
             console.error(JSON.stringify({ job: 'cleanup', name: err.name }));
         }
-        if (!stopped) timer = setTimeout(tick, scanMs).unref();
+        if (!stopped) timer = setTimeout(tick, scanMs);
     };
     tick();
     return () => {

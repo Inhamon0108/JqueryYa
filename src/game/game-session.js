@@ -1,11 +1,9 @@
 const { fault } = require('../utils/fault');
 const { maxPlayers, initial } = require('./rules');
 const { Player, PlayerStats } = require('./player');
-const { Score, gainedUnits } = require('./score');
 const { Battle, stale } = require('./battle');
 const { scale } = require('./difficulty');
 const { monsterMove } = require('./combat');
-const GameFinished = require('./game-finished');
 const RewardOffer = require('./reward-offer');
 
 const conflict = () => fault('INVALID_STATE', '현재 상태에서는 실행할 수 없습니다.');
@@ -14,17 +12,17 @@ const playing = status => ['ROOM_SELECTION', 'IN_BATTLE', 'REWARD_SELECTION'].in
 // Activity는 대기부터 종료까지의 게임 활동이며 GameSession이 상태 전이와 저장할 변경을 관리합니다.
 class GameSession {
     constructor(data, players = []) {
-        const { scoreUnits, ...state } = data;
-        Object.assign(this, state);
-        this.score = new Score(scoreUnits);
+        for (const key of Object.keys(data)) this[key] = data[key];
         this.players = players;
-        this.changes = { state: {}, players: new Map() };
+        this.changes = { state: {}, players: {} };
     }
 
     change(values) {
-        const changes = { ...values, version: this.version + 1 };
-        Object.assign(this, changes);
-        Object.assign(this.changes.state, changes);
+        values.version = this.version + 1;
+        for (const key of Object.keys(values)) {
+            this[key] = values[key];
+            this.changes.state[key] = values[key];
+        }
     }
 
     member(userId) {
@@ -129,7 +127,7 @@ class GameSession {
 
         battle.requireCurrent(round);
         if (round.submit(this.member(userId), action)) this.changes.round = round;
-        if (!round.ready) {
+        if (!round.ready()) {
             if (!previous) this.change({});
             return {};
         }
@@ -148,18 +146,17 @@ class GameSession {
         this.changes.round = round;
         this.changes.battle = battle;
         this.changes.nextRound = battle.applyOutcome(outcome, time);
-        for (const [index, player] of this.players.entries()) {
+        for (let index = 0; index < this.players.length; index++) {
+            const player = this.players[index];
             this.setStats(player, player.stats.withHp(outcome.players[index].hp));
         }
 
         const result = { move, outcome };
         if (battle.status === 'WON') {
-            result.gained = gainedUnits(this.floor, battle.multiplierUnits);
             this.changes.newReward = RewardOffer.generate(this.floor, rng);
-            this.score = this.score.add(result.gained);
             this.change({
                 status: 'REWARD_SELECTION',
-                scoreUnits: this.score.units.toString(),
+                scoreUnits: this.clearedFloors + 1,
                 clearedFloors: this.clearedFloors + 1
             });
         } else if (battle.status === 'LOST') {
@@ -177,7 +174,7 @@ class GameSession {
 
     selectReward(userId, floor, offer, choices) {
         this.requireFloor('REWARD_SELECTION', floor);
-        if (offer?.floor !== floor) throw conflict();
+        if (!offer || offer.floor !== floor) throw conflict();
         const player = this.member(userId);
         if (!player) throw fault('FORBIDDEN', '활동 참가자만 접근할 수 있습니다.');
 
@@ -215,15 +212,14 @@ class GameSession {
 
         const endedAt = new Date(time);
         this.changes.cancelBattleId = this.currentBattleId;
-        this.changes.finished = new GameFinished({
+        this.changes.finished = {
             activityId: this.id,
-            scoreUnits: this.score.units.toString(),
             reachedFloor: this.floor,
             clearedFloors: this.clearedFloors,
             playedAt: endedAt.toISOString(),
             endReason: reason,
             participants: this.players.map(({ userId, joinOrder }) => ({ userId, joinOrder }))
-        });
+        };
         this.change({ status: 'FINISHED', endReason: reason, endedAt });
     }
 
@@ -248,7 +244,7 @@ class GameSession {
 
     setStats(player, stats) {
         player.stats = stats;
-        this.changes.players.set(player.userId, stats);
+        this.changes.players[player.userId] = stats;
     }
 }
 

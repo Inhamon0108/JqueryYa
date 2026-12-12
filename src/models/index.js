@@ -31,11 +31,12 @@ const models = {
     Record,
     RecordPlayer
 };
-for (const model of Object.values(models)) model.init(sequelize);
+for (const name of Object.keys(models)) models[name].init(sequelize);
 ActivityPlayer.belongsTo(Activity, {
     as: 'activity',
     foreignKey: 'activity_id',
     constraints: false
 });
 Record.hasMany(RecordPlayer, { as: 'players', foreignKey: 'record_id' });
-module.exports = { sequelize, ...models };
+models.sequelize = sequelize;
+module.exports = models;

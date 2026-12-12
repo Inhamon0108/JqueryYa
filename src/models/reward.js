@@ -13,7 +13,7 @@ module.exports = class Reward extends Sequelize.Model {
                     onDelete: 'CASCADE'
                 },
                 floor: {
-                    ...{ type: Sequelize.INTEGER.UNSIGNED, allowNull: false, defaultValue: 0 },
+                    type: Sequelize.INTEGER.UNSIGNED, allowNull: false, defaultValue: 0,
                     primaryKey: true
                 },
                 options: { type: Sequelize.JSON, allowNull: false },

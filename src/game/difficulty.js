@@ -2,7 +2,7 @@ const { multipliers } = require('./rules');
 
 // 특수층을 먼저 판정해야 10층이 5층 보정에 가려지지 않습니다.
 function stageOf(floor) {
-    if (!Number.isSafeInteger(floor) || floor < 1) throw RangeError('층은 양의 정수여야 합니다');
+    if (Math.floor(floor) !== floor || floor < 1) throw RangeError('층은 양의 정수여야 합니다');
     return Math.floor((floor - 1) / 10) + 1;
 }
 

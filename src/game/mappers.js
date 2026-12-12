@@ -27,14 +27,19 @@ const statsFields = {
     heal: 'heal',
     counterChance: 'counter_chance'
 };
-const fromRow = (row, fields) =>
-    Object.fromEntries(Object.entries(fields).map(([property, column]) => [property, row[column]]));
-const toRow = (data, fields) =>
-    Object.fromEntries(
-        Object.keys(fields)
-            .filter(key => Object.hasOwn(data, key))
-            .map(key => [fields[key], data[key]])
-    );
+function fromRow(row, fields) {
+    const data = {};
+    for (const key of Object.keys(fields)) data[key] = row[fields[key]];
+    return data;
+}
+
+function toRow(data, fields) {
+    const row = {};
+    for (const key of Object.keys(fields)) {
+        if (data[key] !== undefined) row[fields[key]] = data[key];
+    }
+    return row;
+}
 const nullableId = id => (id == null ? null : String(id));
 
 function sessionFrom(row, players = []) {
@@ -42,8 +47,11 @@ function sessionFrom(row, players = []) {
     for (const key of ['currentBattleId', 'selectedRoomId', 'recordId'])
         values[key] = nullableId(values[key]);
 
+    values.id = String(row.id);
+    values.hostId = String(row.host_id);
+    values.name = row.name;
     return new GameSession(
-        { ...values, id: String(row.id), hostId: String(row.host_id), name: row.name },
+        values,
         players.map(
             player =>
                 new Player({
@@ -96,13 +104,13 @@ const rewardFrom = row =>
 
 const roomFrom = row =>
     row
-        ? Object.freeze({
+        ? {
               roomId: String(row.id),
               index: row.room_index,
               floor: row.floor,
               monsterId: row.monster_id,
               multiplierUnits: row.multiplier_units
-          })
+          }
         : null;
 
 const monsterFrom = row =>

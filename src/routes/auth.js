@@ -20,7 +20,7 @@ router.use((req, res, next) => {
 });
 
 function configured(req, res, next) {
-    if (!process.env.KAKAO_REST_API_KEY?.trim()) return res.redirect('/?login=config');
+    if (!(process.env.KAKAO_REST_API_KEY || '').trim()) return res.redirect('/?login=config');
     next();
 }
 
@@ -58,7 +58,7 @@ router.get('/me', isLoggedIn, async (req, res, next) => {
 // step5의 사용자 정보 수정처럼 로그인한 본인의 정보만 변경합니다.
 router.post('/update', isLoggedIn, async (req, res, next) => {
     try {
-        const nickname = string(req.body?.nickname, { key: 'nickname', min: 1, max: 40 });
+        const nickname = string(req.body.nickname, { key: 'nickname', min: 1, max: 40 });
         await Profile.update({ nickname }, { where: { user_id: req.user.id } });
         res.json({ ok: true, data: { nickname } });
     } catch (err) {

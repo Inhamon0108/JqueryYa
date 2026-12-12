@@ -11,7 +11,7 @@ async function start() {
     try {
         await sequelize.authenticate();
     } catch (err) {
-        if (err.original?.code !== 'ER_BAD_DB_ERROR') throw err;
+        if (!err.original || err.original.code !== 'ER_BAD_DB_ERROR') throw err;
         await initDatabase();
     }
     await migrateDatabase();

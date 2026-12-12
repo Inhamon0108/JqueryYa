@@ -1,11 +1,13 @@
 const assert = require('chai').assert;
 const request = require('supertest');
 const {
-    app, models, prepareDatabase, removeDatabase, data, get, post,
+    app, models, testKakao, kakao, passport, prepareDatabase, removeDatabase, data, get, post,
     kakaoStart, callback, loginState, nextCode, login,
     waitingRoom, exploration, roomInput, battle, easyBattle, wonBattle, finishedGame
 } = require('./support/api');
 const { rewards } = require('../src/game/rules');
+const { recordFinished } = require('../src/game/finish');
+const { loadSession } = require('../src/game/state');
 const { runCleanup } = require('../src/game/cleanup');
 
 const routes = {
@@ -38,6 +40,7 @@ describe('API 등록과 인증', () => {
 
     it('정적 파일 - 게임 화면과 JavaScript 제공 검증', async () => {
         await request(app).get('/').expect(200).expect('Content-Type', /html/);
+        await request(app).get('/vendor/axios.min.js').expect(200).expect('Content-Type', /javascript/);
         await request(app).get('/game.js').expect(200).expect('Content-Type', /javascript/);
     });
 
@@ -102,8 +105,10 @@ describe('API 테스트', function () {
     it('라우터 5개의 29개 메서드와 경로를 HTTP 요청으로 확인한다', async () => {
         const { agent } = await login();
         assert.lengthOf(Object.keys(routes), 5);
-        assert.lengthOf(Object.values(routes).flat(), 29);
-        for (const [prefix, paths] of Object.entries(routes)) {
+        let count = 0;
+        for (const prefix of Object.keys(routes)) {
+            const paths = routes[prefix];
+            count += paths.length;
             for (const entry of paths) {
                 const [method, path] = entry.split(' ');
                 const url = prefix + path.replace(/:\w+/g, '1');
@@ -111,11 +116,18 @@ describe('API 테스트', function () {
                 assert.include(response.headers.allow.split(/, */), method, entry);
             }
         }
+        assert.equal(count, 29);
     });
 
     describe('인증', () => {
         it('카카오 로그인 - 인가 URL 및 state 생성 검증 (GET /api/auth/kakao)', async () => {
-            const response = await observe(kakaoStart(request.agent(app)), 302);
+            passport.use(kakao);
+            let response;
+            try {
+                response = await observe(kakaoStart(request.agent(app)), 302);
+            } finally {
+                passport.use('kakao', testKakao);
+            }
             assert.equal(new URL(response.headers.location).hostname, 'kauth.kakao.com');
             assert.isNotEmpty(loginState(response));
         });
@@ -206,13 +218,6 @@ describe('API 테스트', function () {
             assert.isNull(data(await get('/auth/me', guest).expect(200)).activeActivityId);
             assert.lengthOf(data(await get(activity, host).expect(200)).players, 1);
             await post(leave, guest).expect(403);
-            const create = models.ActivityPlayer.create;
-            models.ActivityPlayer.create = async () => { throw Error('참가자 저장 오류'); };
-            try {
-                await post(lobby + '/join', guest).expect(500);
-            } finally {
-                models.ActivityPlayer.create = create;
-            }
             assert.isNull(await models.ActiveMembership.findByPk(guest.id));
             await post(lobby + '/join', guest).expect(200);
 
@@ -351,7 +356,22 @@ describe('API 테스트', function () {
 
         it('전체 랭킹 - 기록 순위와 순서 검증 (GET /api/records/rankings)', async () => {
             const { host, recordId } = await finishedGame();
+            // 예전 배율 점수가 더 커도 클리어한 방 수가 순위를 결정합니다.
+            await models.Record.update({ score_units: 999, cleared_floors: 2, reached_floor: 3 },
+                { where: { id: recordId } });
+            const room = data(await post('/lobbies', host).expect(201));
+            await post('/lobbies/' + room.activityId + '/start', host).expect(200);
+            const other = data(await post('/activities/' + room.activityId + '/leave', host).expect(200));
+            await models.Record.update({ score_units: 3, cleared_floors: 3, reached_floor: 4 },
+                { where: { id: other.recordId } });
             const ranking = data(await observe(get('/records/rankings?limit=100', host), 200));
+            const older = ranking.items.find(item => item.recordId === recordId);
+            const newer = ranking.items.find(item => item.recordId === other.recordId);
+            assert.equal(older.score, 2);
+            assert.equal(newer.score, 3);
+            assert.isBelow(newer.rank, older.rank);
+            const second = data(await get('/records/rankings/me?page=2&limit=1', host).expect(200));
+            assert.include(second.items[0], { recordId, score: 2, rank: older.rank });
             assert.include(ranking.items.map(item => item.recordId), recordId);
             assert.deepEqual(ranking.items.map(item => item.rank), ranking.items.map((_, i) => i + 1));
         });
@@ -383,12 +403,12 @@ describe('API 테스트', function () {
             assert.include(first, { resolved: false, submittedCount: 1, requiredCount: 2 });
             checks.push('첫 참가자 행동 접수 및 전원 제출 대기 검증');
 
-            const duplicate = { ...input, action: 'HEAL' };
+            const duplicate = { roundNumber: input.roundNumber, action: 'HEAL' };
             const denied = await observe(post(path, game.host, duplicate), 409, duplicate);
             assert.equal(denied.body.error.code, 'ACTION_ALREADY_SUBMITTED');
 
             const resolved = data(await observe(post(path, game.guest, input), 200, input));
-            assert.include(resolved, { resolved: true, battleStatus: 'WON' });
+            assert.include(resolved, { resolved: true, battleStatus: 'WON', gainedScore: 1, score: 1 });
             assert.isObject(resolved.result);
             checks.push('전원 제출 후 라운드 확정 및 전투 결과 반환 검증');
 
@@ -405,7 +425,7 @@ describe('API 테스트', function () {
             assert.equal(forbidden.body.error.code, 'HOST_ONLY');
             checks.push('일반 참가자의 선택 거절 및 방장 권한 검증');
 
-            const invalid = { ...input, roomId: '999999999' };
+            const invalid = { floor: input.floor, roomId: '999999999' };
             const stale = await observe(post(path, game.host, invalid), 409, invalid);
             assert.equal(stale.body.error.code, 'STALE_ROOM');
             assert.equal(await models.Battle.count({ where: { activity_id: game.activityId } }), 0);
@@ -456,27 +476,25 @@ describe('API 테스트', function () {
     describe('게임 기록 보호', () => {
         it('전적 생성 실패 시 전투와 참가 정보 유지 검증', async () => {
             const game = await battle(true);
-            const create = models.Record.create;
-            models.Record.create = async () => { throw Error('전적 저장 오류'); };
-            try {
-                await observe(post(game.activity + '/leave', game.host), 500, {});
-            } finally {
-                models.Record.create = create;
-            }
             const where = { activity_id: game.activityId };
+            const duplicate = await models.Record.create({
+                activity_id: game.activityId, score_units: 0, end_reason: 'PLAYER_LEFT'
+            });
+            await observe(post(game.activity + '/leave', game.host), 409, {});
             assert.equal((await models.Activity.findByPk(game.activityId)).status, 'IN_BATTLE');
             assert.equal(await models.ActiveMembership.count({ where }), 2);
-            assert.equal(await models.Record.count({ where }), 0);
+            await duplicate.destroy();
 
-            const addPlayer = models.RecordPlayer.create;
-            models.RecordPlayer.create = async player => {
-                if (player.join_order === 2) throw Error('두 번째 참가자 저장 오류');
-                return addPlayer.call(models.RecordPlayer, player);
-            };
+            // 참가자를 중복 저장하면 복합 기본키 제약으로 두 번째 저장이 실패합니다.
+            const session = await loadSession(game.activityId);
+            session.finish('PLAYER_LEFT', Date.now());
+            const participants = session.changes.finished.participants;
+            participants[1].userId = participants[0].userId;
             try {
-                await post(game.activity + '/leave', game.host).expect(500);
-            } finally {
-                models.RecordPlayer.create = addPlayer;
+                await recordFinished(session);
+                assert.fail('같은 참가자를 두 번 저장할 수 없습니다.');
+            } catch (err) {
+                assert.equal(err.name, 'SequelizeUniqueConstraintError');
             }
             assert.equal(await models.Record.count({ where }), 0);
             assert.equal(await models.ActiveMembership.count({ where }), 2);

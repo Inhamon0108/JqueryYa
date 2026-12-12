@@ -7,32 +7,32 @@ const monsters = [
     ['golem', '골렘', 50, 8, 5, 3, 10]
 ];
 
-module.exports = Object.freeze({
+module.exports = {
     maxPlayers: 2,
     roomCount: 3,
-    initial: Object.freeze({
+    initial: {
         hp: 100,
         maxHp: 100,
         attack: 10,
         defense: 5,
         heal: 10,
         counterChance: 30
-    }),
-    actions: Object.freeze(['ATTACK', 'DEFEND', 'COUNTER', 'HEAL']),
-    multipliers: Object.freeze([
+    },
+    actions: ['ATTACK', 'DEFEND', 'COUNTER', 'HEAL'],
+    multipliers: [
         [0.1, 2],
         [0.3, 3],
         [0.7, 4],
         [0.9, 5],
         [0.98, 6],
         [1, 8]
-    ]),
-    rewards: Object.freeze({
+    ],
+    rewards: {
         MAX_HP: ['maxHp', 10],
         ATTACK: ['attack', 2],
         DEFENSE: ['defense', 1],
         HEAL: ['heal', 2],
         COUNTER_CHANCE: ['counterChance', 5]
-    }),
+    },
     monsters
-});
+};

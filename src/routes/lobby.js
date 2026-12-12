@@ -3,7 +3,7 @@ const express = require('express');
 const { Op } = require('sequelize');
 const { Activity, ActivityPlayer, ActiveMembership, Profile, Monster } = require('../models');
 const { isLoggedIn, loadActivity } = require('./helpers');
-const { id, page, string } = require('../utils/validate');
+const { id, page, string, shortName } = require('../utils/validate');
 const { fault } = require('../utils/fault');
 const { sessionFrom } = require('../game/mappers');
 const { leaveActivity } = require('../game/finish');
@@ -22,19 +22,19 @@ router.route('/')
     .post(async (req, res, next) => {
         try {
             const name =
-                req.body?.name === undefined
+                req.body.name === undefined
                     ? undefined
                     : string(req.body.name, { key: 'name', min: 1, max: 40 });
 
             const data = await inOrder(async () => {
                 const profile = await Profile.findByPk(req.user.id);
                 const fallback =
-                    [...(profile?.nickname || '플레이어')].slice(0, 36).join('') + '의 방';
+                    shortName((profile && profile.nickname) || '플레이어', 36) + '의 방';
                 if (await ActiveMembership.findByPk(req.user.id))
                     throw fault('ALREADY_IN_ACTIVITY', '이미 참가 중인 활동이 있습니다.');
 
                 const row = await Activity.create(
-                    { host_id: req.user.id, name: name ?? fallback }
+                    { host_id: req.user.id, name: name || fallback }
                 );
                 const gameSession = sessionFrom(row);
                 try {
@@ -59,8 +59,10 @@ router.route('/')
         try {
             const { page: current, limit, offset } = page(req.query);
 
-            const { rows, count } = await Activity.findAndCountAll({
-                where: { status: 'WAITING', player_count: { [Op.lt]: maxPlayers } },
+            const where = { status: 'WAITING', player_count: { [Op.lt]: maxPlayers } };
+            const count = await Activity.count({ where });
+            const rows = await Activity.findAll({
+                where,
                 order: [['id', 'DESC']],
                 limit,
                 offset
@@ -102,7 +104,9 @@ router.post('/:activityId/join', async (req, res, next) => {
                 throw err;
             }
 
-            return { ...activitySummary(gameSession), playerCount: gameSession.playerCount };
+            const result = activitySummary(gameSession);
+            result.playerCount = gameSession.playerCount;
+            return result;
         });
 
         res.json({ ok: true, data });
@@ -148,7 +152,11 @@ router.post('/:activityId/start', async (req, res, next) => {
             );
             await state.save(gameSession);
 
-            return { ...activitySummary(gameSession), floor: 1, stage: 1, score: 0 };
+            const result = activitySummary(gameSession);
+            result.floor = 1;
+            result.stage = 1;
+            result.score = 0;
+            return result;
         });
 
         res.json({ ok: true, data });

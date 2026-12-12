@@ -1,6 +1,5 @@
 const inOrder = require('../game/order');
 const express = require('express');
-const { Op } = require('sequelize');
 const { Record, RecordPlayer } = require('../models');
 const { isLoggedIn } = require('./helpers');
 const { id, page } = require('../utils/validate');
@@ -10,7 +9,7 @@ const router = express.Router();
 router.use(isLoggedIn);
 
 const rankingOrder = [
-    ['score_units', 'DESC'],
+    ['cleared_floors', 'DESC'],
     ['played_at', 'ASC'],
     ['id', 'ASC']
 ];
@@ -20,18 +19,18 @@ const recentOrder = [
 ];
 
 async function participants(ids) {
-    if (!ids.length) return new Map();
+    if (!ids.length) return {};
 
     const rows = await RecordPlayer.findAll({
         where: { record_id: ids },
         order: [['join_order', 'ASC']]
     });
 
-    const grouped = new Map();
+    const grouped = {};
     for (const row of rows) {
         const key = String(row.record_id);
-        if (!grouped.has(key)) grouped.set(key, []);
-        grouped.get(key).push({ userId: String(row.user_id), nickname: row.nickname_snapshot });
+        if (!grouped[key]) grouped[key] = [];
+        grouped[key].push({ userId: String(row.user_id), nickname: row.nickname_snapshot });
     }
 
     return grouped;
@@ -41,7 +40,7 @@ function summary(row, players) {
     return {
         recordId: String(row.id),
         participants: players,
-        score: Number(row.score_units) / 4,
+        score: row.cleared_floors,
         reachedFloor: row.reached_floor,
         clearedFloors: row.cleared_floors,
         playedAt: row.played_at.toISOString(),
@@ -49,45 +48,30 @@ function summary(row, players) {
     };
 }
 
-// 내 랭킹도 전체 순위를 먼저 계산한 뒤 사용자의 기록만 표시합니다.
-async function rank(row) {
-    const preceding = rankingOrder.map(([column, direction], index) => ({
-        ...Object.fromEntries(
-            rankingOrder.slice(0, index).map(([before]) => [before, row[before]])
-        ),
-        [column]: { [direction === 'DESC' ? Op.gt : Op.lt]: row[column] }
-    }));
-
-    return 1 + (await Record.count({ where: { [Op.or]: preceding } }));
-}
-
-// 목록, 건수와 순위는 한 요청에서 순서대로 조회합니다.
+// 전체 랭킹에서의 위치를 정한 다음 내 기록만 골라냅니다.
 async function listRecords(paging, userId, ranking) {
     return inOrder(async () => {
         const { page: current, limit, offset } = paging;
-        const include = userId
-            ? [{ association: 'players', attributes: [], where: { user_id: userId } }]
-            : [];
-
-        const { count, rows } = await Record.findAndCountAll({
-            include,
-            distinct: true,
-            limit,
-            offset,
-            order: ranking ? rankingOrder : recentOrder
-        });
-        const grouped = await participants(
-            rows.map(row => row.id)
-        );
-
+        const options = { order: ranking ? rankingOrder : recentOrder };
+        if (userId) {
+            options.include = [{ association: 'players', attributes: [], where: { user_id: userId } }];
+        }
+        const count = await Record.count(options);
+        options.limit = limit;
+        options.offset = offset;
+        const rows = await Record.findAll(options);
+        const grouped = await participants(rows.map(row => row.id));
+        const ranks = {};
+        if (ranking && userId) {
+            const all = await Record.findAll({ attributes: ['id'], order: rankingOrder });
+            for (let i = 0; i < all.length; i++) ranks[all[i].id] = i + 1;
+        }
         const items = [];
         for (const row of rows) {
-            const item = summary(row, grouped.get(String(row.id)) || []);
-            if (ranking)
-                item.rank = userId ? await rank(row) : offset + items.length + 1;
+            const item = summary(row, grouped[row.id] || []);
+            if (ranking) item.rank = userId ? ranks[row.id] : offset + items.length + 1;
             items.push(item);
         }
-
         return { items, page: current, limit, total: count };
     });
 }
@@ -150,7 +134,7 @@ router.get('/:recordId', async (req, res, next) => {
             if (!row) throw fault('NOT_FOUND', '전투기록을 찾을 수 없습니다.');
 
             const grouped = await participants([recordId]);
-            return summary(row, grouped.get(recordId) || []);
+            return summary(row, grouped[recordId] || []);
         });
 
         res.json({ ok: true, data });

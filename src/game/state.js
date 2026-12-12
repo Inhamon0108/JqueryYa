@@ -31,17 +31,18 @@ async function save(gameSession, { roundResult = null } = {}) {
     if (changes.added) {
         const { userId, joinOrder, lastSeenAt } = changes.added;
         await ActivityPlayer.create(
-            { ...where, user_id: userId, join_order: joinOrder, last_seen_at: lastSeenAt }
+            { activity_id: activityId, user_id: userId, join_order: joinOrder, last_seen_at: lastSeenAt }
         );
     }
     if (changes.removed) {
         await ActivityPlayer.destroy({
-            where: { ...where, user_id: changes.removed }
+            where: { activity_id: activityId, user_id: changes.removed }
         });
     }
-    for (const [userId, stats] of changes.players) {
+    for (const userId of Object.keys(changes.players)) {
+        const stats = changes.players[userId];
         await ActivityPlayer.update(statsTo(stats), {
-            where: { ...where, user_id: userId }
+            where: { activity_id: activityId, user_id: userId }
         });
     }
 
@@ -50,7 +51,7 @@ async function save(gameSession, { roundResult = null } = {}) {
     if (changes.rooms) {
         for (const room of changes.rooms) {
             await Room.create({
-                ...where,
+                activity_id: activityId,
                 floor: room.floor,
                 room_index: room.index,
                 monster_id: room.monsterId,
@@ -71,7 +72,7 @@ async function save(gameSession, { roundResult = null } = {}) {
 async function saveBattle(gameSession, result) {
     const { Battle, Round } = models;
     const { newBattle, battle, round, nextRound, cancelBattleId } = gameSession.changes;
-    const current = newBattle ?? battle;
+    const current = newBattle || battle;
 
     if (newBattle) {
         const row = await Battle.create(
@@ -101,7 +102,10 @@ async function saveBattle(gameSession, result) {
 
     if (round) {
         const values = { actions: round.actions };
-        if (round.resolvedAt) Object.assign(values, { result, resolved_at: round.resolvedAt });
+        if (round.resolvedAt) {
+            values.result = result;
+            values.resolved_at = round.resolvedAt;
+        }
         await Round.update(values, {
             where: { battle_id: gameSession.currentBattleId, round_number: round.number }
         });

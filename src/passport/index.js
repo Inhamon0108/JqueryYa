@@ -1,5 +1,5 @@
 const passport = require('passport');
-const kakao = require('./kakao');
+const { kakao } = require('./kakao');
 const { User } = require('../models');
 
 module.exports = () => {

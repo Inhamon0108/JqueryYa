@@ -19,7 +19,9 @@ async function namesFor(gameSession) {
         where: { user_id: gameSession.players.map(player => player.userId) }
     });
 
-    return new Map(rows.map(row => [String(row.user_id), row.nickname]));
+    const names = {};
+    for (const row of rows) names[row.user_id] = row.nickname;
+    return names;
 }
 
 // 대기부터 종료까지의 게임 활동 조회
@@ -109,8 +111,8 @@ router.get('/:activityId/map', async (req, res, next) => {
 router.post('/:activityId/rooms/select', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
-        const floor = integer(req.body?.floor, 'floor');
-        const roomId = id(req.body?.roomId, 'roomId');
+        const floor = integer(req.body.floor, 'floor');
+        const roomId = id(req.body.roomId, 'roomId');
 
         const data = await inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
@@ -125,14 +127,14 @@ router.post('/:activityId/rooms/select', async (req, res, next) => {
                 ? monsterFrom(await Monster.findByPk(room.monsterId))
                 : null;
 
-            const battle = gameSession.selectRoom(
-                req.user.id,
-                floor,
-                room ? { ...room, monster } : null
-            );
+            if (room) room.monster = monster;
+            const battle = gameSession.selectRoom(req.user.id, floor, room);
             await state.save(gameSession);
 
-            return { ...activitySummary(gameSession), battleId: battle.id, floor };
+            const result = activitySummary(gameSession);
+            result.battleId = battle.id;
+            result.floor = floor;
+            return result;
         });
 
         res.json({ ok: true, data });
@@ -160,7 +162,7 @@ router.get('/:activityId/rewards', async (req, res, next) => {
                 floor: gameSession.floor,
                 pickCount: reward.pickCount,
                 options: reward.options,
-                mySelection: reward.selections[req.user.id] ?? null,
+                mySelection: reward.selections[req.user.id] || null,
                 submittedCount: Object.keys(reward.selections).length,
                 requiredCount: gameSession.players.length
             };
@@ -176,7 +178,7 @@ router.get('/:activityId/rewards', async (req, res, next) => {
 router.post('/:activityId/rewards/select', async (req, res, next) => {
     try {
         const activityId = id(req.params.activityId, 'activityId');
-        const floor = integer(req.body?.floor, 'floor');
+        const floor = integer(req.body.floor, 'floor');
 
         const data = await inOrder(async () => {
             const gameSession = await loadActivity(activityId, req.user.id);
@@ -192,7 +194,7 @@ router.post('/:activityId/rewards/select', async (req, res, next) => {
                 req.user.id,
                 floor,
                 reward,
-                req.body?.choices
+                req.body.choices
             );
             if (complete) {
                 const catalogue = await Monster.findAll({
@@ -209,7 +211,8 @@ router.post('/:activityId/rewards/select', async (req, res, next) => {
             await state.save(gameSession);
 
             const result = { accepted: true, status: gameSession.status, floor: gameSession.floor };
-            return complete ? { ...result, stage: stageOf(gameSession.floor) } : result;
+            if (complete) result.stage = stageOf(gameSession.floor);
+            return result;
         });
 
         res.json({ ok: true, data });
